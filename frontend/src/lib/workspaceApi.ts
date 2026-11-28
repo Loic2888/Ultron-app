@@ -127,3 +127,11 @@ export const writeFile = (path: string, content: string, expectedMtime?: string)
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, content, expected_mtime: expectedMtime }),
   });
+
+/** Clone a repository (https address, owner/name or git@github.com:owner/name) into a folder. */
+export const cloneRepository = (url: string, parent: string, name = '') =>
+  request<RepoInfo>('/v1/workspace/clone', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, parent, name }),
+  });

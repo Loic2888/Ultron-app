@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderGit2, Plus, X } from 'lucide-react';
+import { FolderGit2, GitFork, Plus, X } from 'lucide-react';
 
 import { getRepo } from '../../lib/workspaceApi';
 import { useClaude } from './claudeStore';
+import { CloneDialog } from './CloneDialog';
 import { FolderPicker } from './FolderPicker';
 import { basename } from './workspaceModel';
 import { dirtyKeyOf, useWorkspace } from './workspaceStore';
@@ -18,6 +19,7 @@ export function RepoSwitcher() {
   const dropBuffer = useWorkspace((s) => s.dropBuffer);
 
   const [picking, setPicking] = useState(false);
+  const [cloning, setCloning] = useState(false);
   const [done, setDone] = useState<Set<string>>(new Set());
   const sessions = useWorkspace((s) => s.sessions);
   // Per repo: is a Claude chat working, or does it wait for an answer?
@@ -178,8 +180,24 @@ export function RepoSwitcher() {
       >
         <Plus size={13} /> Open a repository…
       </button>
+      <button
+        type="button"
+        className="metal-btn mt-1 w-full justify-start text-xs"
+        onClick={() => setCloning(true)}
+      >
+        <GitFork size={13} /> Clone a repository…
+      </button>
 
       {picking && <FolderPicker onPick={pick} onClose={() => setPicking(false)} />}
+      {cloning && (
+        <CloneDialog
+          onClose={() => setCloning(false)}
+          onCloned={(info) => {
+            addRepo({ path: info.path, name: info.name || basename(info.path) });
+            setCloning(false);
+          }}
+        />
+      )}
     </div>
   );
 }

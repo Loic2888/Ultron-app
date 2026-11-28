@@ -885,3 +885,38 @@ class TestIntegrationsPageRoutes:
         assert a.call("DELETE", "/v1/integrations/mail").json()["configured"] is False
         bad = a.call("PUT", "/v1/integrations/mail", json={**body, "host": "bad host"})
         assert bad.status_code == 400
+
+
+class TestCloneTool:
+    def test_clone_repo_needs_the_owner_first(
+        self, home, fake_jarvis, japi, monkeypatch
+    ):
+        from openjarvis.server import repo_clone
+
+        made = []
+
+        def fake_clone(url, parent, name=""):
+            made.append((url, parent, name))
+            target = parent / (name or "proj")
+            (target / ".git").mkdir(parents=True)
+            return target
+
+        monkeypatch.setattr(repo_clone, "clone_repo", fake_clone)
+        a = japi()
+        sid = a.session(home)
+        args = {"url": "o/proj", "path": str(home / "w")}
+        refused = a.tool(a.secret(sid), "clone_repo", args).json()
+        assert refused["ok"] is False and "approved" in refused["error"] and not made
+        a.grant(sid, "clone_repo", args)
+        res = a.tool(a.secret(sid), "clone_repo", args).json()
+        assert res["ok"] is True and res["result"]["name"] == "proj"
+        # single use
+        assert a.tool(a.secret(sid), "clone_repo", args).json()["ok"] is False
+
+    def test_clone_destination_outside_home_is_refused(self, home, fake_jarvis, japi):
+        a = japi()
+        sid = a.session(home)
+        args = {"url": "o/proj", "path": "/etc"}
+        a.grant(sid, "clone_repo", args)
+        res = a.tool(a.secret(sid), "clone_repo", args).json()
+        assert res["ok"] is False
