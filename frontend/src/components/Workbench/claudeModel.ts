@@ -332,6 +332,8 @@ export function toolSummary(name: string, input: unknown): string {
       const guests = Array.isArray(input.attendees) && input.attendees.length ? ` | invites ${input.attendees.join(', ')}` : '';
       return `${pick('title')} | ${pick('start')} -> ${pick('end')}${guests}`;
     }
+    case 'mcp__jarvis__clone_repo':
+      return `${pick('url')} -> ${pick('path')}/${pick('name')}`.replace(/\/$/, '');
     case 'mcp__jarvis__git_push':
       return `${pick('branch')} (${pick('path').split('/').pop() ?? ''})`;
     case 'mcp__jarvis__github_create_pr':
@@ -346,6 +348,7 @@ const JARVIS_PREFIX = 'mcp__jarvis__';
 /** What the owner is asked to allow, for the two Ultron tools that need an approval. */
 const JARVIS_ASKS: Record<string, string> = {
   create_repo: 'create a new repository',
+  clone_repo: 'clone this repository',
   delete_path: 'move to the trash',
   github_comment: 'post this comment on GitHub',
   git_push: 'push this branch to GitHub',

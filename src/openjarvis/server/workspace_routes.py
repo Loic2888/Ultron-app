@@ -17,6 +17,7 @@ Extra rules for files:
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 import tempfile
@@ -29,7 +30,7 @@ try:
 except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for workspace routes")
 
-from openjarvis.server import journal
+from openjarvis.server import journal, repo_clone
 from openjarvis.server.terminal_routes import (
     get_terminal_token,
     host_header_is_loopback,
@@ -190,6 +191,12 @@ def atomic_write(path: Path, data: bytes) -> None:
 # --------------------------------------------------------------------------
 
 
+class CloneBody(BaseModel):
+    url: str
+    parent: str
+    name: str = ""
+
+
 class WriteBody(BaseModel):
     path: str
     content: str
@@ -244,6 +251,22 @@ def create_workspace_router() -> APIRouter:
         if not resolved.is_dir():
             raise HTTPException(status_code=400, detail="Not a folder")
         return describe_repo(resolved)
+
+    @router.post("/v1/workspace/clone")
+    async def workspace_clone(request: Request, body: CloneBody) -> dict[str, Any]:
+        """Clone a repository into a folder of the home directory."""
+        guard(request)
+        try:
+            parent = resolve_inside_home(body.parent)
+            if not parent.is_dir():
+                raise ValueError("The destination is not a folder")
+            target = await asyncio.to_thread(
+                repo_clone.clone_repo, body.url, parent, body.name
+            )
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+        journal.log("repo", f"Repo cloné : {target.name}", repo=str(target))
+        return describe_repo(target)
 
     @router.get("/v1/workspace/tree")
     async def workspace_tree(
