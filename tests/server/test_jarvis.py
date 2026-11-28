@@ -815,12 +815,76 @@ class TestIntegrationTools:
         assert res["ok"] is False and "not installed" in res["error"]
 
     def test_status_endpoint_has_no_secret(self, home, fake_jarvis, japi, monkeypatch):
+        from openjarvis.server import integration_settings
+
+        monkeypatch.setattr(integration_settings, "_refresh_connectors", lambda: None)
         monkeypatch.setenv("OPENULTRON_MAIL_PASSWORD", "hunter2-secret")
         a = japi()
         res = a.call("GET", "/v1/integrations/status")
         assert res.status_code == 200
         assert "hunter2-secret" not in res.text
         assert set(res.json()) == {"github", "connectors", "mail_send"}
+
+
+class TestIntegrationsPageRoutes:
+    @pytest.fixture(autouse=True)
+    def _isolated(self, tmp_path, monkeypatch):
+        from openjarvis.server import integration_settings as st
+
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "oj"))
+        monkeypatch.setattr(st, "_refresh_connectors", lambda: None)
+        for n in ("SMTP_HOST", "USER", "PASSWORD"):
+            monkeypatch.delenv(f"OPENULTRON_MAIL_{n}", raising=False)
+
+    def test_routes_need_the_gates(self, home, fake_jarvis, japi):
+        a = japi()
+        for method, path, body in (
+            ("POST", "/v1/integrations/enabled", {"key": "github", "enabled": False}),
+            (
+                "PUT",
+                "/v1/integrations/mail",
+                {"host": "h", "user": "u", "password": "p"},
+            ),
+            ("DELETE", "/v1/integrations/mail", None),
+            ("POST", "/v1/integrations/mail/test", None),
+            ("POST", "/v1/integrations/github/switch", {"user": "x"}),
+        ):
+            res = a.client.request(method, path, json=body)
+            assert res.status_code == 403, path
+
+    def test_switch_and_status(self, home, fake_jarvis, japi):
+        a = japi()
+        res = a.call(
+            "POST", "/v1/integrations/enabled", json={"key": "github", "enabled": False}
+        )
+        assert res.status_code == 200
+        assert (
+            a.call("GET", "/v1/integrations/status").json()["github"]["enabled"]
+            is False
+        )
+        bad = a.call(
+            "POST", "/v1/integrations/enabled", json={"key": "../x", "enabled": False}
+        )
+        assert bad.status_code == 400
+
+    def test_mail_account_round_trip_never_returns_the_password(
+        self, home, fake_jarvis, japi
+    ):
+        a = japi()
+        body = {
+            "host": "smtp.x.org",
+            "port": 587,
+            "user": "me@x.org",
+            "password": "topsecret",
+        }
+        res = a.call("PUT", "/v1/integrations/mail", json=body)
+        assert res.status_code == 200 and "topsecret" not in res.text
+        status = a.call("GET", "/v1/integrations/status")
+        assert "topsecret" not in status.text
+        assert status.json()["mail_send"]["user"] == "me@x.org"
+        assert a.call("DELETE", "/v1/integrations/mail").json()["configured"] is False
+        bad = a.call("PUT", "/v1/integrations/mail", json={**body, "host": "bad host"})
+        assert bad.status_code == 400
 
 
 class TestCloneTool:

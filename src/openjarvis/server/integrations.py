@@ -31,6 +31,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Optional
 
+from openjarvis.server import integration_settings as isettings
+from openjarvis.server import journal
 from openjarvis.server.terminal_routes import terminal_env
 from openjarvis.server.workspace_routes import resolve_inside_home
 
@@ -166,6 +168,12 @@ def _run(
     return res.stdout
 
 
+def _require(key: str, label: str) -> None:
+    """Refuse a call when the owner turned that integration off for Ultron."""
+    if not isettings.is_enabled(key):
+        raise ValueError(f"{label} is turned off in Integrations.")
+
+
 def _repo_arg(repo: Any) -> str:
     text = str(repo or "").strip()
     if not _REPO.match(text):
@@ -204,6 +212,7 @@ def _current_branch(folder: Path) -> str:
 
 def github_overview() -> dict[str, Any]:
     """Open pull requests of the owner, and the ones waiting for their review."""
+    _require("github", "GitHub")
     fields = "repository,number,title,url,updatedAt"
 
     def search(flag: str) -> Any:
@@ -234,6 +243,7 @@ def github_overview() -> dict[str, Any]:
 
 def github_list(repo: str, kind: str = "pr", state: str = "open") -> Any:
     """Pull requests or issues of one repository."""
+    _require("github", "GitHub")
     name = _repo_arg(repo)
     if kind not in ("pr", "issue"):
         raise ValueError("kind must be pr or issue.")
@@ -251,6 +261,7 @@ def github_list(repo: str, kind: str = "pr", state: str = "open") -> Any:
 
 def github_pr(repo: str, number: Any) -> Any:
     """One pull request: state, review decision, and its checks."""
+    _require("github", "GitHub")
     name = _repo_arg(repo)
     out = _run(
         [
@@ -269,6 +280,7 @@ def github_pr(repo: str, number: Any) -> Any:
 
 
 def github_comment(repo: str, kind: str, number: Any, body: str) -> dict[str, Any]:
+    _require("github", "GitHub")
     name = _repo_arg(repo)
     if kind not in ("pr", "issue"):
         raise ValueError("kind must be pr or issue.")
@@ -288,6 +300,7 @@ def github_comment(repo: str, kind: str, number: Any, body: str) -> dict[str, An
 
 def git_push(path: str, branch: str) -> dict[str, Any]:
     """Push the current branch to ``origin``. Never main/master, never forced."""
+    _require("github", "GitHub")
     folder = _git_folder(path)
     wanted = str(branch or "").strip()
     if not _BRANCH.match(wanted):
@@ -308,6 +321,7 @@ def github_create_pr(
     path: str, title: str, body: str = "", base: str = "main"
 ) -> dict[str, Any]:
     """Open a pull request from the current (already pushed) branch."""
+    _require("github", "GitHub")
     folder = _git_folder(path)
     head = _current_branch(folder)
     if head in PROTECTED_BRANCHES:
@@ -360,7 +374,15 @@ def ask_connectors(question: str) -> str:
     text = str(question or "").strip()
     if not text or len(text) > 2000:
         raise ValueError("The question must have 1 to 2000 characters.")
-    out = _run_claude(text, READ_ONLY_CONNECTOR_TOOLS, CONNECTOR_PROMPT)
+    disabled = isettings.load_disabled()
+    allowed = tuple(
+        t
+        for t in READ_ONLY_CONNECTOR_TOOLS
+        if isettings.connector_key(isettings.tool_connector(t) or "") not in disabled
+    )
+    if not allowed:
+        raise ValueError("Every connector is turned off in Integrations.")
+    out = _run_claude(text, allowed, CONNECTOR_PROMPT)
     return _clip(out) or "No answer."
 
 
@@ -397,6 +419,7 @@ def calendar_create_event(
     description: str = "",
 ) -> str:
     """Create one event in the owner's Google Calendar (guests get an invitation)."""
+    _require("connector:Google Calendar", "The Google Calendar connector")
     heading = str(title or "").strip()
     if not heading or len(heading) > 200 or "\n" in heading:
         raise ValueError("The title must be one line of 1 to 200 characters.")
@@ -427,15 +450,43 @@ def calendar_create_event(
 
 
 def _mail_setting(name: str) -> str:
-    return os.environ.get(f"OPENULTRON_MAIL_{name}", "").strip()
+    return isettings.mail_setting(name)
 
 
 def mail_configured() -> bool:
     return all(_mail_setting(n) for n in ("SMTP_HOST", "USER", "PASSWORD"))
 
 
+def mail_test() -> dict[str, Any]:
+    """Log in to the mail server without sending anything."""
+    if not mail_configured():
+        raise ValueError("No mail account is set up.")
+    host, user = _mail_setting("SMTP_HOST"), _mail_setting("USER")
+    try:
+        port = int(_mail_setting("SMTP_PORT") or 587)
+    except ValueError:
+        port = 587
+    try:
+        if port == 465:
+            client: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=20)
+        else:
+            client = smtplib.SMTP(host, port, timeout=20)
+        with client:
+            if port != 465:
+                client.starttls()
+            client.login(user, _mail_setting("PASSWORD"))
+    except smtplib.SMTPAuthenticationError as exc:
+        raise ValueError("The server refused the account or the password.") from exc
+    except (smtplib.SMTPException, OSError) as exc:
+        raise ValueError(
+            f"Cannot reach the mail server: {type(exc).__name__}."
+        ) from exc
+    return {"ok": True, "user": user}
+
+
 def mail_send(to: Any, subject: str, body: str) -> dict[str, Any]:
     """Send a plain-text mail from the owner's own address."""
+    _require("mail", "Sending mail")
     if not mail_configured():
         raise ValueError(
             "Sending mail is not set up (OPENULTRON_MAIL_SMTP_HOST, _USER, _PASSWORD)."
@@ -484,25 +535,72 @@ def mail_send(to: Any, subject: str, body: str) -> dict[str, Any]:
 # -- State shown in Settings (no secret) ----------------------------------
 
 
-def status() -> dict[str, Any]:
+def github_accounts() -> list[dict[str, Any]]:
+    """Accounts ``gh`` is logged in to (names only, never a token)."""
+    gh_path = shutil.which("gh", path=_env().get("PATH"))
+    if gh_path is None:
+        return []
+    try:
+        res = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+            [gh_path, "auth", "status"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=_env(),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    accounts: list[dict[str, Any]] = []
+    for line in (res.stdout + "\n" + res.stderr).splitlines():
+        found = re.search(r"Logged in to (\S+) account (\S+)", line)
+        if found:
+            accounts.append(
+                {"host": found.group(1), "user": found.group(2), "active": False}
+            )
+        elif "Active account:" in line and accounts:
+            accounts[-1]["active"] = line.strip().endswith("true")
+    return accounts
+
+
+def github_switch(user: str) -> dict[str, Any]:
+    """Make another logged-in account the active one."""
+    name = str(user or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", name):
+        raise ValueError("Invalid account name.")
+    if name not in {a["user"] for a in github_accounts()}:
+        raise ValueError("This account is not logged in to gh. Run: gh auth login")
+    _run(
+        ["gh", "auth", "switch", "--hostname", "github.com", "--user", name],
+        timeout=20,
+    )
+    journal.log("integrations", f"Compte GitHub actif : {name}")
+    return {"active": name}
+
+
+def status(refresh_connectors: bool = False) -> dict[str, Any]:
     """What is ready, without revealing any secret."""
     env = _env()
     gh_path = shutil.which("gh", path=env.get("PATH"))
-    github: dict[str, Any] = {"installed": gh_path is not None, "logged_in": False}
-    if gh_path:
-        try:
-            _run([gh_path, "auth", "status"], timeout=15)
-            github["logged_in"] = True
-        except ValueError:
-            pass
+    accounts = github_accounts()
+    disabled = isettings.load_disabled()
     return {
-        "github": github,
+        "github": {
+            "installed": gh_path is not None,
+            "logged_in": bool(accounts),
+            "accounts": accounts,
+            "enabled": "github" not in disabled,
+        },
         "connectors": {
             "claude_installed": shutil.which("claude", path=env.get("PATH"))
             is not None,
             "read_only_tools": len(READ_ONLY_CONNECTOR_TOOLS),
+            **isettings.connectors(refresh=refresh_connectors),
         },
-        "mail_send": {"configured": mail_configured()},
+        "mail_send": {
+            **isettings.mail_public(),
+            "enabled": "mail" not in disabled,
+        },
     }
 
 

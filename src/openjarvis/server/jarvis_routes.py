@@ -37,6 +37,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 import json
 
+from openjarvis.server import integration_settings as isettings
 from openjarvis.server import integrations, journal, repo_clone
 from openjarvis.server import jarvis_policy as policy
 from openjarvis.server.terminal_routes import (
@@ -82,6 +83,23 @@ INTEGRATION_CALLS: dict[str, Any] = {
         a.get("to"), a.get("subject"), a.get("body")
     ),
 }
+
+
+class EnabledBody(BaseModel):
+    key: str
+    enabled: bool
+
+
+class SwitchBody(BaseModel):
+    user: str
+
+
+class MailBody(BaseModel):
+    host: str
+    port: Any = 587
+    user: str
+    password: str
+    sender: str = ""
 
 
 class NoScreen(Exception):
@@ -343,10 +361,63 @@ def create_jarvis_router() -> APIRouter:
         return {"ok": True}
 
     @router.get("/v1/integrations/status")
-    async def integrations_status(request: Request) -> dict[str, Any]:
+    async def integrations_status(
+        request: Request, refresh: bool = False
+    ) -> dict[str, Any]:
         """Which outside services are ready (GitHub, connectors, mail); no secret."""
         guard(request)
-        return await asyncio.to_thread(integrations.status)
+        return await asyncio.to_thread(integrations.status, refresh)
+
+    @router.post("/v1/integrations/enabled")
+    async def integrations_enabled(
+        request: Request, body: EnabledBody
+    ) -> dict[str, Any]:
+        """Turn one integration on or off for Ultron (not for Claude Code windows)."""
+        guard(request)
+        try:
+            isettings.set_enabled(body.key, body.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True}
+
+    @router.post("/v1/integrations/github/switch")
+    async def integrations_github_switch(
+        request: Request, body: SwitchBody
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            return await asyncio.to_thread(integrations.github_switch, body.user)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.put("/v1/integrations/mail")
+    async def integrations_mail_save(
+        request: Request, body: MailBody
+    ) -> dict[str, Any]:
+        """Store the account Ultron sends mail from (password kept in a 0600 file)."""
+        guard(request)
+        try:
+            isettings.save_mail(
+                body.host, body.port, body.user, body.password, body.sender
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return isettings.mail_public()
+
+    @router.delete("/v1/integrations/mail")
+    async def integrations_mail_clear(request: Request) -> dict[str, Any]:
+        guard(request)
+        isettings.clear_mail()
+        return isettings.mail_public()
+
+    @router.post("/v1/integrations/mail/test")
+    async def integrations_mail_test(request: Request) -> dict[str, Any]:
+        """Log in to the mail server; nothing is sent."""
+        guard(request)
+        try:
+            return await asyncio.to_thread(integrations.mail_test)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # ---- the assistant (MCP helper) ----------------------------------------
 
