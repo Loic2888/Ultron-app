@@ -1,0 +1,145 @@
+"""Specialist agents: Claude Code subagent files, managed safely."""
+
+from __future__ import annotations
+
+import pytest
+
+from openjarvis.server import specialist_agents as sa
+
+OK = {
+    "description": "Reviews security: it finds problems, then fixes them.",
+    "tools": ["Read", "Grep", "Edit"],
+    "model": "sonnet",
+    "prompt": "You are the security expert.\nBe careful.",
+}
+
+
+@pytest.fixture()
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+class TestFormat:
+    def test_round_trip_keeps_every_field(self, home):
+        agent = sa.create("security", OK)
+        text = (home / ".claude" / "agents" / "ultron-security.md").read_text()
+        assert text.startswith("---\nname: security\n")
+        assert (
+            'description: "Reviews security: it finds problems, then fixes them."'
+            in text
+        )
+        assert "tools: Read, Grep, Edit\nmodel: sonnet\n---" in text
+        assert sa.parse(text) == agent == {**OK, "name": "security"}
+
+    def test_inherit_model_and_no_tools_are_left_out_of_the_header(self, home):
+        sa.create("plain", {**OK, "model": "inherit", "tools": []})
+        text = (home / ".claude" / "agents" / "ultron-plain.md").read_text()
+        assert "model:" not in text and "tools:" not in text
+
+    def test_a_colon_and_quotes_in_the_description_stay_valid(self, home):
+        desc = 'Says "hi": really'
+        sa.create("quoted", {**OK, "description": desc})
+        assert sa.list_agents()[0]["description"] == desc
+
+    def test_tools_are_written_in_a_fixed_order(self, home):
+        sa.create("order", {**OK, "tools": ["Edit", "Read"]})
+        assert sa.list_agents()[0]["tools"] == ["Read", "Edit"]
+
+
+class TestValidation:
+    @pytest.mark.parametrize(
+        "name", ["", "a", "Ab", "has space", "../x", "-x", "x-", "UPPER", "a" * 50]
+    )
+    def test_bad_names(self, home, name):
+        with pytest.raises(ValueError):
+            sa.create(name, OK)
+        assert not (home / ".claude").exists()
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"description": ""},
+            {"description": "x" * 301},
+            {"tools": ["Rm"]},
+            {"tools": "Read"},
+            {"model": "gpt"},
+            {"prompt": "   "},
+            {"prompt": "x" * 20_001},
+            {"prompt": "---\nname: evil"},
+        ],
+    )
+    def test_bad_fields(self, home, change):
+        with pytest.raises(ValueError):
+            sa.create("agent", {**OK, **change})
+
+    def test_a_multi_line_description_becomes_one_line(self, home):
+        sa.create("lines", {**OK, "description": "one\ntwo\n\nthree"})
+        assert sa.list_agents()[0]["description"] == "one two three"
+
+
+class TestManage:
+    def test_create_refuses_an_existing_name_update_needs_one(self, home):
+        sa.create("abc", OK)
+        with pytest.raises(FileExistsError):
+            sa.create("abc", OK)
+        with pytest.raises(FileNotFoundError):
+            sa.update("nope", OK)
+        sa.update("abc", {**OK, "prompt": "New text"})
+        assert sa.list_agents()[0]["prompt"] == "New text"
+
+    def test_only_files_with_our_prefix_are_listed_or_touched(self, home):
+        folder = home / ".claude" / "agents"
+        folder.mkdir(parents=True)
+        mine = folder / "reviewer.md"
+        mine.write_text("---\nname: reviewer\ndescription: not ours\n---\n\nbody\n")
+        sa.create("ours", OK)
+        assert [a["name"] for a in sa.list_agents()] == ["ours"]
+        with pytest.raises(FileNotFoundError):
+            sa.delete("reviewer")
+        with pytest.raises(FileNotFoundError):
+            sa.update("reviewer", OK)
+        assert mine.exists()
+
+    def test_a_file_whose_name_does_not_match_is_ignored(self, home):
+        sa.create("real", OK)
+        folder = home / ".claude" / "agents"
+        (folder / "ultron-liar.md").write_text(
+            (folder / "ultron-real.md").read_text()
+        )  # header says "real", file says "liar"
+        assert [a["name"] for a in sa.list_agents()] == ["real"]
+
+    def test_delete_moves_to_the_trash_and_can_be_recovered(self, home):
+        sa.create("gone", OK)
+        moved = sa.delete("gone")
+        assert not (home / ".claude" / "agents" / "ultron-gone.md").exists()
+        assert (home / ".jarvis-trash").is_dir()
+        assert sa.parse(open(moved).read())["name"] == "gone"
+        with pytest.raises(FileNotFoundError):
+            sa.delete("gone")
+
+    def test_symlinks_are_ignored(self, home, tmp_path_factory):
+        outside = tmp_path_factory.mktemp("outside") / "secret.md"
+        outside.write_text("---\nname: x\ndescription: d\n---\n\nbody")
+        folder = home / ".claude" / "agents"
+        folder.mkdir(parents=True)
+        (folder / "ultron-link.md").symlink_to(outside)
+        assert sa.list_agents() == []
+        with pytest.raises(FileNotFoundError):
+            sa.delete("link")
+        assert outside.exists()
+
+    def test_summary_has_only_name_and_description(self, home):
+        sa.create("brief", OK)
+        assert sa.summary() == [{"name": "brief", "description": OK["description"]}]
+
+
+class TestTemplates:
+    def test_every_template_is_valid_and_safe(self, home):
+        assert [t["id"] for t in sa.TEMPLATES] == ["cybersecurity"]
+        for t in sa.TEMPLATES:
+            sa.validate(t, t["name"])
+        prompt = sa.TEMPLATES[0]["prompt"]
+        assert "Never work on main" in prompt and "Never push" in prompt
+        assert "secure-me" in prompt and "Never print" in prompt
+        assert "Skill" in sa.TEMPLATES[0]["tools"]

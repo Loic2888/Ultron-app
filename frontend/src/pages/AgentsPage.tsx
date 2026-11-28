@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
+import { SpecialistsPanel } from '../components/Workbench/SpecialistsPanel';
 import { useAppStore } from '../lib/store';
 import {
   fetchManagedAgents,
@@ -3429,6 +3430,7 @@ export function AgentsPage() {
   const [channels, setChannels] = useState<ChannelBinding[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [showWizard, setShowWizard] = useState(false);
+  const [listTab, setListTab] = useState<'specialists' | 'autonomous'>('specialists');
   const [detailTab, setDetailTab] = useState<'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs'>('interact');
 
   const refresh = useCallback(async () => {
@@ -3918,6 +3920,33 @@ export function AgentsPage() {
         />
       )}
 
+      <div className="mb-6 flex gap-1" role="tablist" aria-label="Agent kinds" style={{ borderBottom: '1px solid var(--color-border)' }}>
+        {([
+          ['specialists', 'Specialists'],
+          ['autonomous', 'Autonomous agents'],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={listTab === id}
+            onClick={() => setListTab(id)}
+            className="cursor-pointer px-4 py-2 text-sm font-medium"
+            style={{
+              color: listTab === id ? 'var(--color-text)' : 'var(--color-text-tertiary)',
+              borderBottom: listTab === id ? '2px solid var(--color-text)' : '2px solid transparent',
+              marginBottom: -1,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {listTab === 'specialists' && <SpecialistsPanel />}
+
+      {listTab === 'autonomous' && (
+        <>
       <header className="mb-6">
         <div className="flex justify-between items-center">
           <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
@@ -4000,6 +4029,8 @@ export function AgentsPage() {
             <Plus size={15} /> Launch your first agent
           </button>
         </div>
+      )}
+        </>
       )}
       </div>
     </div>

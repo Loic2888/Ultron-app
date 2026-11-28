@@ -210,8 +210,10 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    un rechargement de page ne perd rien. Transport : HTTP (un POST par action +
    un flux JSON-lignes `GET .../events?after=N`), pas de WebSocket (le relais
    WSL/Windows en bloquait un). Permissions : `claude` envoie `can_use_tool`,
-   l'écran affiche Accepter/Refuser ; rien n'est accordé seul ; modes offerts :
-   `default`, `acceptEdits`, `plan` (jamais `bypassPermissions`). Front :
+   l'écran affiche Accepter/Refuser pour ce que `claude` escalade ; en mode
+   `auto` (défaut, voir « Barre de saisie et mode Custom » plus bas) le contrôle
+   de `claude` accepte seul ce qu'il juge sûr ; modes offerts : `auto`,
+   `default`, `acceptEdits`, `custom` (jamais `bypassPermissions`). Front :
    `claudeModel.ts` (réducteur pur), `claudeStore.ts`, `ClaudeChat.tsx`,
    `lib/claudeApi.ts` ; les onglets Claude sont mémorisés (clé `chat`) et
    rattachés à leur conversation au rechargement ; reprise après redémarrage du
@@ -261,6 +263,14 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    Le dossier `frontend/src-tauri` est le bureau **d'origine** (démarre son
    propre serveur, vérifie les mises à jour sur le dépôt d'origine) : **ne pas
    l'utiliser** sans le retravailler. Guide : `docs/windows-et-telephone.md`.
+
+**Agents spécialisés** (`server/specialist_agents.py`, `specialist_routes.py`,
+`docs/agents-specialises.md`) : un agent = un sous-agent Claude Code
+`~/.claude/agents/ultron-<nom>.md` (visible par toutes les fenêtres, validations
+habituelles). Page Agents → Specialists (créer, modifier, supprimer vers
+`~/.jarvis-trash`, « Use »), modèle `cybersecurity` (audit `secure-me` puis
+correctifs sur une branche, jamais main). Ultron : outil `list_agents` puis
+consigne « Use the <nom> agent to … » envoyée à une fenêtre.
 
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,

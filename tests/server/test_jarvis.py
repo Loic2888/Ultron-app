@@ -23,6 +23,7 @@ from openjarvis.server import jarvis_policy as pol
 from openjarvis.server import jarvis_routes as jr
 from openjarvis.server import terminal_routes as tr
 from openjarvis.server import workspace_routes as wr
+from openjarvis.server.specialist_routes import create_specialist_router
 from tests.server.test_claude_routes import (  # noqa: F401  (fixtures)
     FRONTEND,
     LOCAL_HOST,
@@ -75,6 +76,7 @@ def _app() -> FastAPI:
     app = FastAPI()
     app.include_router(cr.create_claude_router())
     app.include_router(jr.create_jarvis_router())
+    app.include_router(create_specialist_router())
     app.state.allowed_origins = [FRONTEND]
     app.state.bind_host = "127.0.0.1"
     return app
@@ -824,6 +826,69 @@ class TestIntegrationTools:
         assert res.status_code == 200
         assert "hunter2-secret" not in res.text
         assert set(res.json()) == {"github", "connectors", "mail_send"}
+
+
+class TestSpecialistRoutesAndTool:
+    @pytest.fixture(autouse=True)
+    def _home(self, home, monkeypatch):
+        monkeypatch.setenv("HOME", str(home))
+
+    BODY = {
+        "name": "security",
+        "description": "Security expert",
+        "tools": ["Read"],
+        "model": "inherit",
+        "prompt": "Be careful.",
+    }
+
+    def test_routes_need_the_gates(self, fake_jarvis, japi):
+        a = japi()
+        for method, path in (
+            ("GET", "/v1/specialists"),
+            ("POST", "/v1/specialists"),
+            ("PUT", "/v1/specialists/security"),
+            ("DELETE", "/v1/specialists/security"),
+        ):
+            res = a.client.request(method, path, json=self.BODY)
+            assert res.status_code == 403, path
+
+    def test_create_list_update_delete(self, fake_jarvis, japi):
+        a = japi()
+        assert a.call("POST", "/v1/specialists", json=self.BODY).status_code == 200
+        assert a.call("POST", "/v1/specialists", json=self.BODY).status_code == 409
+        got = a.call("GET", "/v1/specialists").json()
+        assert [x["name"] for x in got["agents"]] == ["security"]
+        assert got["templates"][0]["id"] == "cybersecurity" and "Skill" in got["tools"]
+        up = a.call(
+            "PUT", "/v1/specialists/security", json={**self.BODY, "prompt": "Changed"}
+        )
+        assert up.json()["prompt"] == "Changed"
+        assert a.call("PUT", "/v1/specialists/nope", json=self.BODY).status_code == 404
+        assert a.call("DELETE", "/v1/specialists/security").status_code == 200
+        assert a.call("DELETE", "/v1/specialists/security").status_code == 404
+        assert a.call("GET", "/v1/specialists").json()["agents"] == []
+
+    def test_bad_input_is_a_400(self, fake_jarvis, japi):
+        a = japi()
+        for change in ({"name": "../x"}, {"tools": ["Rm"]}, {"prompt": ""}):
+            res = a.call("POST", "/v1/specialists", json={**self.BODY, **change})
+            assert res.status_code == 400, change
+
+    def test_ultron_lists_the_agents_and_it_is_a_safe_tool(
+        self, home, fake_jarvis, japi
+    ):
+        from openjarvis.server import jarvis_policy as pol
+
+        assert pol.decide(pol.PREFIX + "list_agents") == "allow"
+        assert "list_agents" in pol.PROMPT
+        a = japi()
+        a.call("POST", "/v1/specialists", json=self.BODY)
+        sid = a.session(home)
+        res = a.tool(a.secret(sid), "list_agents").json()
+        assert res == {
+            "ok": True,
+            "result": [{"name": "security", "description": "Security expert"}],
+        }
 
 
 class TestIntegrationsPageRoutes:

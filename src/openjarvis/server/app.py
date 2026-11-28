@@ -26,6 +26,7 @@ from openjarvis.server.presence import create_presence_router, install_presence
 from openjarvis.server.repo_memory import create_repo_memory_router
 from openjarvis.server.research_router import router as research_router
 from openjarvis.server.routes import router
+from openjarvis.server.specialist_routes import create_specialist_router
 from openjarvis.server.terminal_http import (
     create_terminal_http_router,
     install_terminal_cleanup,
@@ -482,6 +483,7 @@ def create_app(
     install_presence(app)
     app.include_router(create_presence_router())
     app.include_router(create_jarvis_router())
+    app.include_router(create_specialist_router())
     app.include_router(create_hub_router())
     include_all_routes(app)
 
