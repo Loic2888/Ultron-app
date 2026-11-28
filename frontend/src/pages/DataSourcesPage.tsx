@@ -19,10 +19,11 @@ import { getBase, isTauri, authHeaders } from '../lib/api';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
-  Package, Upload, Link2, PhoneCall, KeyRound,
+  Package, Upload, Link2, PhoneCall, KeyRound, Plug,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ClaudeAccountCard } from '../components/Workbench/ClaudeAccountCard';
+import { IntegrationsPanel } from '../components/Workbench/IntegrationsPanel';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
@@ -2296,7 +2297,7 @@ function MemorySection() {
 
 export function DataSourcesPage() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [activeTab, setActiveTab] = useState<'account' | 'sources' | 'messaging' | 'memory'>('account');
+  const [activeTab, setActiveTab] = useState<'integrations' | 'account' | 'sources' | 'messaging' | 'memory'>('integrations');
   const [creatingAgent, setCreatingAgent] = useState(false);
 
   const loadAgents = useCallback(() => {
@@ -2334,6 +2335,7 @@ export function DataSourcesPage() {
   }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
 
   const tabs = [
+    { id: 'integrations' as const, label: 'Accounts & connectors', icon: Plug },
     { id: 'account' as const, label: 'Claude account', icon: KeyRound },
     { id: 'sources' as const, label: 'Data Sources', icon: Database },
     { id: 'messaging' as const, label: 'Messaging Channels', icon: MessageSquare },
@@ -2383,6 +2385,7 @@ export function DataSourcesPage() {
       </div>
 
       <div>
+        {activeTab === 'integrations' && <IntegrationsPanel />}
         {activeTab === 'account' && <ClaudeAccountCard />}
         {activeTab === 'sources' && <DataSourcesSection />}
         {activeTab === 'messaging' && (
