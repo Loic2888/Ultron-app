@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 import json
 
-from openjarvis.server import integrations, journal
+from openjarvis.server import integrations, journal, specialist_agents
 from openjarvis.server import jarvis_policy as policy
 from openjarvis.server.terminal_routes import (
     host_header_is_loopback,
@@ -57,6 +57,7 @@ _SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", "target"}
 
 # Tools served by ``integrations`` (blocking programs: run in a thread).
 INTEGRATION_CALLS: dict[str, Any] = {
+    "list_agents": lambda a: specialist_agents.summary(),
     "github_overview": lambda a: integrations.github_overview(),
     "github_list": lambda a: integrations.github_list(
         a.get("repo"), str(a.get("kind") or "pr"), str(a.get("state") or "open")

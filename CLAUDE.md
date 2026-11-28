@@ -262,6 +262,14 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    propre serveur, vérifie les mises à jour sur le dépôt d'origine) : **ne pas
    l'utiliser** sans le retravailler. Guide : `docs/windows-et-telephone.md`.
 
+**Agents spécialisés** (`server/specialist_agents.py`, `specialist_routes.py`,
+`docs/agents-specialises.md`) : un agent = un sous-agent Claude Code
+`~/.claude/agents/ultron-<nom>.md` (visible par toutes les fenêtres, validations
+habituelles). Page Agents → Specialists (créer, modifier, supprimer vers
+`~/.jarvis-trash`, « Use »), modèle `cybersecurity` (audit `secure-me` puis
+correctifs sur une branche, jamais main). Ultron : outil `list_agents` puis
+consigne « Use the <nom> agent to … » envoyée à une fenêtre.
+
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
 message envoyé à Claude Code, fin de tâche, approbations, terminaux, fichiers
