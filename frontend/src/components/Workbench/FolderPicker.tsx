@@ -11,9 +11,13 @@ const parentOf = (path: string): string => path.replace(/\/[^/]+\/?$/, '') || '/
 export function FolderPicker({
   onPick,
   onClose,
+  title = 'Open a repository',
+  pickLabel = 'Open this folder',
 }: {
   onPick: (path: string) => Promise<void> | void;
   onClose: () => void;
+  title?: string;
+  pickLabel?: string;
 }) {
   const [home, setHome] = useState<string | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
@@ -121,12 +125,12 @@ export function FolderPicker({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label="Open a repository"
+        aria-label={title}
         className="metal-panel flex flex-col rounded-lg outline-none"
         style={{ width: 520, maxWidth: '92vw', height: 480, maxHeight: '86vh' }}
       >
         <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: '1px solid #000' }}>
-          <span className="metal-title text-xs">Open a repository</span>
+          <span className="metal-title text-xs">{title}</span>
           <button type="button" className="metal-btn ml-auto" aria-label="Close" onClick={onClose}>
             <X size={14} />
           </button>
@@ -210,7 +214,7 @@ export function FolderPicker({
             disabled={!current || opening || loading || !!error}
             onClick={() => current && void open(current)}
           >
-            {opening ? 'Opening…' : 'Open this folder'}
+            {opening ? 'Working…' : pickLabel}
           </button>
         </div>
       </div>

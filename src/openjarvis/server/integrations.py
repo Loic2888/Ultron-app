@@ -516,6 +516,9 @@ def describe(name: str, args: dict[str, Any]) -> str:
         to = args.get("to")
         who = ", ".join(to) if isinstance(to, list) else str(to or "")
         return f"To: {who}\nSubject: {field('subject')}\n\n{_clip(field('body'), 600)}"
+    if name == "clone_repo":
+        into = f"{field('path')}/{field('name')}".rstrip("/")
+        return f"{field('url')}\ninto {into}"
     if name == "calendar_create_event":
         guests = args.get("attendees") or []
         lines = [field("title"), f"{field('start')} -> {field('end')}"]

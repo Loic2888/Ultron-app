@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 import json
 
-from openjarvis.server import integrations, journal
+from openjarvis.server import integrations, journal, repo_clone
 from openjarvis.server import jarvis_policy as policy
 from openjarvis.server.terminal_routes import (
     host_header_is_loopback,
@@ -382,6 +382,18 @@ def create_jarvis_router() -> APIRouter:
                 return {"ok": True, "result": find_repos(str(args.get("query", "")))}
             if name == "create_repo":
                 return {"ok": True, "result": create_repo(str(args.get("path", "")))}
+            if name == "clone_repo":
+                parent = resolve_inside_home(str(args.get("path", "")))
+                target = await asyncio.to_thread(
+                    repo_clone.clone_repo,
+                    str(args.get("url", "")),
+                    parent,
+                    str(args.get("name", "")),
+                )
+                return {
+                    "ok": True,
+                    "result": {"path": str(target), "name": target.name},
+                }
             if name == "delete_path":
                 return {"ok": True, "result": delete_path(str(args.get("path", "")))}
             if name in INTEGRATION_CALLS:
