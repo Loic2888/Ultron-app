@@ -210,8 +210,10 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    un rechargement de page ne perd rien. Transport : HTTP (un POST par action +
    un flux JSON-lignes `GET .../events?after=N`), pas de WebSocket (le relais
    WSL/Windows en bloquait un). Permissions : `claude` envoie `can_use_tool`,
-   l'écran affiche Accepter/Refuser ; rien n'est accordé seul ; modes offerts :
-   `default`, `acceptEdits`, `plan` (jamais `bypassPermissions`). Front :
+   l'écran affiche Accepter/Refuser pour ce que `claude` escalade ; en mode
+   `auto` (défaut, voir « Barre de saisie et mode Custom » plus bas) le contrôle
+   de `claude` accepte seul ce qu'il juge sûr ; modes offerts : `auto`,
+   `default`, `acceptEdits`, `custom` (jamais `bypassPermissions`). Front :
    `claudeModel.ts` (réducteur pur), `claudeStore.ts`, `ClaudeChat.tsx`,
    `lib/claudeApi.ts` ; les onglets Claude sont mémorisés (clé `chat`) et
    rattachés à leur conversation au rechargement ; reprise après redémarrage du
