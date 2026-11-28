@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatStamp, repoName } from './journalApi';
+import { LOG_PERIODS, TASK_PERIODS, formatStamp, journalQuery, repoName } from './journalApi';
 import { usageFromSaved } from './planUsage';
 
 describe('journal helpers', () => {
@@ -32,5 +32,24 @@ describe('usageFromSaved', () => {
   it('returns null when nothing usable was saved', () => {
     expect(usageFromSaved({}, now)).toBeNull();
     expect(usageFromSaved(null, now)).toBeNull();
+  });
+});
+
+describe('journalQuery', () => {
+  it('leaves out empty values and trims the search', () => {
+    expect(journalQuery({})).toBe('');
+    expect(journalQuery({ days: 30, q: '  push  ', limit: 500 })).toBe('?days=30&q=push&limit=500');
+    expect(journalQuery({ days: 7, q: '   ' })).toBe('?days=7');
+  });
+  it('encodes the search text', () => {
+    expect(journalQuery({ q: 'a&b c' })).toBe('?q=a%26b+c');
+  });
+});
+
+describe('periods', () => {
+  it('logs go to 6 months and tasks to 3 months, starting at 7 days', () => {
+    expect(LOG_PERIODS[0].days).toBe(7);
+    expect(Math.max(...LOG_PERIODS.map((p) => p.days))).toBe(180);
+    expect(Math.max(...TASK_PERIODS.map((p) => p.days))).toBe(90);
   });
 });

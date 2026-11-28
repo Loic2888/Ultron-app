@@ -9,6 +9,11 @@ or ``$OPENJARVIS_HOME``):
 * ``usage.json``   the last 5 h / 7 d plan usage seen in a ``rate_limit_event``,
   so the gauges can show it as soon as the page opens.
 
+Retention (by age, checked at the first write after a start and then once a
+day): logs are kept 180 days (6 months) and the task history 90 days (3 months);
+older lines are deleted. Reads show the last 7 days by default and can go back
+up to those limits (``days``) and search (``q``).
+
 Routes (same gates as the other workbench routes): ``GET/POST /v1/journal/logs``,
 ``DELETE /v1/journal/logs``, ``GET /v1/journal/memory``. Nothing is sent anywhere.
 """
@@ -29,11 +34,22 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for journal routes")
 
 
-MAX_FILE_BYTES = 4_000_000
-KEEP_AFTER_TRIM = 2_000  # lines kept when a file is trimmed
+# Safety cap only: the real limit is the age (see RETENTION_DAYS).
+MAX_FILE_BYTES = 20_000_000
+KEEP_AFTER_TRIM = 50_000  # lines kept when a file is trimmed
+DAY_MS = 86_400_000
+LOG_DAYS_KEPT = 180
+LOG_DAYS_DEFAULT = 7
+TASK_DAYS_KEPT = 90
+TASK_DAYS_DEFAULT = 7
+RETENTION_DAYS = {"logs.jsonl": LOG_DAYS_KEPT, "memory.jsonl": TASK_DAYS_KEPT}
+PRUNE_EVERY_SECONDS = 86_400.0
+SEARCH_KEYS = ("message", "category", "repo", "prompt", "answer", "files")
+MAX_QUERY = 200
 LEVELS = ("info", "warn", "error")
 MAX_TEXT = 600
 _lock = threading.Lock()
+_pruned: dict[str, float] = {}  # journal folder -> last check (monotonic)
 
 
 def journal_dir() -> Path:
@@ -49,6 +65,7 @@ def _clip(value: Any, limit: int = MAX_TEXT) -> str:
 
 def _append(name: str, record: dict[str, Any]) -> None:
     """Add one JSON line; trim the file when it grows too big. Never raises."""
+    prune_old()
     try:
         directory = journal_dir()
         directory.mkdir(parents=True, exist_ok=True)
@@ -64,22 +81,89 @@ def _append(name: str, record: dict[str, Any]) -> None:
         pass
 
 
-def _read(name: str, limit: int) -> list[dict[str, Any]]:
+def _read(
+    name: str,
+    limit: int,
+    *,
+    days: Optional[int] = None,
+    query: str = "",
+) -> list[dict[str, Any]]:
+    """Newest ``limit`` lines, of the last ``days`` days and matching ``query``."""
     path = journal_dir() / name
     try:
         with _lock:
             lines = path.read_text("utf-8", errors="replace").splitlines()
     except OSError:
         return []
+    since = time.time() * 1000 - days * DAY_MS if days else None
+    needle = query.strip().lower()[:MAX_QUERY]
     out: list[dict[str, Any]] = []
-    for line in lines[-limit:]:
+    for line in lines:
         try:
             item = json.loads(line)
         except ValueError:
             continue
-        if isinstance(item, dict):
-            out.append(item)
-    return out
+        if not isinstance(item, dict):
+            continue
+        if since is not None and float(item.get("ts") or 0) < since:
+            continue
+        if needle:
+            text = " ".join(str(item.get(k) or "") for k in SEARCH_KEYS).lower()
+            if needle not in text:
+                continue
+        out.append(item)
+    return out[-limit:]
+
+
+def prune(name: str, days: int, now: Optional[float] = None) -> int:
+    """Delete the lines of ``name`` older than ``days`` days; return how many."""
+    cutoff = (time.time() if now is None else now) * 1000 - days * DAY_MS
+    path = journal_dir() / name
+    try:
+        with _lock:
+            lines = path.read_text("utf-8", errors="replace").splitlines()
+            kept: list[str] = []
+            for line in lines:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and float(item.get("ts") or 0) >= cutoff:
+                    kept.append(line)
+            removed = len(lines) - len(kept)
+            if removed:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text("\n".join(kept) + ("\n" if kept else ""), "utf-8")
+                tmp.replace(path)
+            return removed
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
+def prune_old(now: Optional[float] = None, force: bool = False) -> dict[str, int]:
+    """Apply the retention to every journal file, at most once a day."""
+    key = str(journal_dir())
+    seen = time.monotonic()
+    if (
+        not force
+        and seen - _pruned.get(key, -PRUNE_EVERY_SECONDS) < PRUNE_EVERY_SECONDS
+    ):
+        return {}
+    _pruned[key] = seen  # before logging: log() writes, and writes call us
+    removed = {n: prune(n, d, now) for n, d in RETENTION_DAYS.items()}
+    if removed["logs.jsonl"]:
+        log(
+            "journal",
+            f"Purge automatique : {removed['logs.jsonl']} ligne(s) de logs de "
+            f"plus de {LOG_DAYS_KEPT} jours supprimée(s).",
+        )
+    if removed["memory.jsonl"]:
+        log(
+            "journal",
+            f"Purge automatique : {removed['memory.jsonl']} tâche(s) de plus de "
+            f"{TASK_DAYS_KEPT} jours supprimée(s).",
+        )
+    return removed
 
 
 # -- logs ---------------------------------------------------------------------
@@ -105,8 +189,10 @@ def log(
     )
 
 
-def read_logs(limit: int = 1000) -> list[dict[str, Any]]:
-    return _read("logs.jsonl", limit)
+def read_logs(
+    limit: int = 1000, days: Optional[int] = None, query: str = ""
+) -> list[dict[str, Any]]:
+    return _read("logs.jsonl", limit, days=days, query=query)
 
 
 def clear_logs() -> None:
@@ -147,8 +233,10 @@ def remember_turn(
     )
 
 
-def read_memory(limit: int = 500) -> list[dict[str, Any]]:
-    return _read("memory.jsonl", limit)
+def read_memory(
+    limit: int = 500, days: Optional[int] = None, query: str = ""
+) -> list[dict[str, Any]]:
+    return _read("memory.jsonl", limit, days=days, query=query)
 
 
 # -- last known plan usage ----------------------------------------------------
@@ -193,9 +281,20 @@ def create_journal_router() -> APIRouter:
     router = APIRouter(tags=["journal"])
 
     @router.get("/v1/journal/logs")
-    async def get_logs(request: Request, limit: int = 1000) -> dict[str, Any]:
+    async def get_logs(
+        request: Request,
+        limit: int = 1000,
+        days: int = LOG_DAYS_DEFAULT,
+        q: str = "",
+    ) -> dict[str, Any]:
+        """Logs of the last ``days`` days (7 by default, 180 at most), by ``q``."""
         guard(request)
-        return {"entries": read_logs(max(1, min(limit, 5000)))}
+        prune_old()
+        days = max(1, min(days, LOG_DAYS_KEPT))
+        return {
+            "entries": read_logs(max(1, min(limit, 5000)), days=days, query=q),
+            "days": days,
+        }
 
     @router.post("/v1/journal/logs")
     async def add_log(request: Request, body: LogBody) -> dict[str, Any]:
@@ -212,9 +311,20 @@ def create_journal_router() -> APIRouter:
         return {"ok": True}
 
     @router.get("/v1/journal/memory")
-    async def get_memory(request: Request, limit: int = 500) -> dict[str, Any]:
+    async def get_memory(
+        request: Request,
+        limit: int = 500,
+        days: int = TASK_DAYS_DEFAULT,
+        q: str = "",
+    ) -> dict[str, Any]:
+        """Tasks of the last ``days`` days (7 by default, 90 at most), by ``q``."""
         guard(request)
-        return {"entries": read_memory(max(1, min(limit, 2000)))}
+        prune_old()
+        days = max(1, min(days, TASK_DAYS_KEPT))
+        return {
+            "entries": read_memory(max(1, min(limit, 2000)), days=days, query=q),
+            "days": days,
+        }
 
     @router.get("/v1/journal/info")
     async def info(request: Request) -> dict[str, Any]:
@@ -224,8 +334,10 @@ def create_journal_router() -> APIRouter:
         return {
             "journal_dir": str(directory),
             "memory_dir": str(directory.parent / "memory"),
-            "log_entries": len(read_logs(5000)),
-            "task_entries": len(read_memory(2000)),
+            "log_entries": len(read_logs(100_000, days=LOG_DAYS_KEPT)),
+            "task_entries": len(read_memory(100_000, days=TASK_DAYS_KEPT)),
+            "log_days_kept": LOG_DAYS_KEPT,
+            "task_days_kept": TASK_DAYS_KEPT,
         }
 
     return router
