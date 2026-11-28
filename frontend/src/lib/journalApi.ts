@@ -38,13 +38,34 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-export const fetchLogs = (limit = 1000) =>
-  call<{ entries: LogItem[] }>(`/v1/journal/logs?limit=${limit}`).then((r) => r.entries);
+/** Periods the pages offer (days). The server keeps logs 180 days and tasks 90 days. */
+export const LOG_PERIODS = [
+  { days: 7, label: '7 days' },
+  { days: 30, label: '1 month' },
+  { days: 90, label: '3 months' },
+  { days: 180, label: '6 months' },
+];
+export const TASK_PERIODS = LOG_PERIODS.filter((p) => p.days <= 90);
+
+/** `?days=30&q=text&limit=500`, leaving out what is empty. */
+export function journalQuery(opts: { days?: number; q?: string; limit?: number }): string {
+  const sp = new URLSearchParams();
+  if (opts.days) sp.set('days', String(opts.days));
+  if (opts.q && opts.q.trim()) sp.set('q', opts.q.trim());
+  if (opts.limit) sp.set('limit', String(opts.limit));
+  const s = sp.toString();
+  return s ? `?${s}` : '';
+}
+
+export const fetchLogs = (opts: { days?: number; q?: string; limit?: number } = {}) =>
+  call<{ entries: LogItem[] }>(`/v1/journal/logs${journalQuery({ limit: 1000, ...opts })}`).then((r) => r.entries);
 
 export const clearServerLogs = () => call<{ ok: boolean }>('/v1/journal/logs', { method: 'DELETE' });
 
-export const fetchMemory = (limit = 500) =>
-  call<{ entries: MemoryItem[] }>(`/v1/journal/memory?limit=${limit}`).then((r) => r.entries);
+export const fetchMemory = (opts: { days?: number; q?: string; limit?: number } = {}) =>
+  call<{ entries: MemoryItem[] }>(`/v1/journal/memory${journalQuery({ limit: 500, ...opts })}`).then(
+    (r) => r.entries,
+  );
 
 export interface RepoMemory {
   slug: string;
@@ -82,14 +103,6 @@ export interface PhoneStatus {
 }
 
 export const fetchPhoneStatus = () => call<PhoneStatus>('/v1/phone/status');
-
-export interface IntegrationsStatus {
-  github: { installed: boolean; logged_in: boolean };
-  connectors: { claude_installed: boolean; read_only_tools: number };
-  mail_send: { configured: boolean };
-}
-
-export const fetchIntegrationsStatus = () => call<IntegrationsStatus>('/v1/integrations/status');
 
 /** Fire and forget: a failed log line must never disturb the screen. */
 export function logAction(category: string, message: string, repo?: string, level: LogItem['level'] = 'info'): void {

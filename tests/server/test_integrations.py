@@ -11,6 +11,7 @@ from openjarvis.server import integrations as itg
 from openjarvis.server import jarvis_policy as pol
 
 SENSITIVE = (
+    "clone_repo",
     "github_comment",
     "git_push",
     "github_create_pr",

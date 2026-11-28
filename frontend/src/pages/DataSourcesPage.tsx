@@ -6,7 +6,6 @@ import {
   fetchAgentChannels,
   bindAgentChannel,
   unbindAgentChannel,
-  createManagedAgent,
   sendblueRegisterWebhook,
   sendblueHealth,
   getMemoryStats,
@@ -19,10 +18,11 @@ import { getBase, isTauri, authHeaders } from '../lib/api';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
-  Package, Upload, Link2, PhoneCall, KeyRound,
+  Package, Upload, Link2, PhoneCall, KeyRound, Plug,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ClaudeAccountCard } from '../components/Workbench/ClaudeAccountCard';
+import { IntegrationsPanel } from '../components/Workbench/IntegrationsPanel';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
@@ -2296,8 +2296,7 @@ function MemorySection() {
 
 export function DataSourcesPage() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [activeTab, setActiveTab] = useState<'account' | 'sources' | 'messaging' | 'memory'>('account');
-  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [activeTab, setActiveTab] = useState<'integrations' | 'account' | 'sources' | 'messaging' | 'memory'>('integrations');
 
   const loadAgents = useCallback(() => {
     fetchManagedAgents().then(setAgents).catch(() => {});
@@ -2305,35 +2304,11 @@ export function DataSourcesPage() {
 
   useEffect(() => { loadAgents(); }, [loadAgents]);
 
-  // Pick the first agent for messaging channel bindings.
-  // If none exists and user opens Messaging tab, auto-create a default one.
+  // Messaging channels are bound to an existing agent: none is created here.
   const firstAgent = agents[0];
 
-  const ensureAgent = useCallback(async (): Promise<string | null> => {
-    if (firstAgent) return firstAgent.id;
-    setCreatingAgent(true);
-    try {
-      const agent = await createManagedAgent({
-        name: "My Assistant",
-        template_id: "personal_deep_research",
-      });
-      setAgents((prev) => [...prev, agent]);
-      return agent.id;
-    } catch {
-      return null;
-    } finally {
-      setCreatingAgent(false);
-    }
-  }, [firstAgent]);
-
-  // Auto-create agent when switching to messaging tab
-  useEffect(() => {
-    if (activeTab === 'messaging' && !firstAgent && !creatingAgent) {
-      ensureAgent();
-    }
-  }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
-
   const tabs = [
+    { id: 'integrations' as const, label: 'Accounts & connectors', icon: Plug },
     { id: 'account' as const, label: 'Claude account', icon: KeyRound },
     { id: 'sources' as const, label: 'Data Sources', icon: Database },
     { id: 'messaging' as const, label: 'Messaging Channels', icon: MessageSquare },
@@ -2383,17 +2358,17 @@ export function DataSourcesPage() {
       </div>
 
       <div>
+        {activeTab === 'integrations' && <IntegrationsPanel />}
         {activeTab === 'account' && <ClaudeAccountCard />}
         {activeTab === 'sources' && <DataSourcesSection />}
         {activeTab === 'messaging' && (
           firstAgent ? (
             <MessagingSection agentId={firstAgent.id} />
-          ) : creatingAgent ? (
-            <div className="flex items-center gap-3 p-4 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              <Loader2 size={16} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
-              Setting up your assistant...
+          ) : (
+            <div className="p-4 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+              No agent yet. Messaging channels are linked to an agent: create one in the Agents page first.
             </div>
-          ) : null
+          )
         )}
         {activeTab === 'memory' && <MemorySection />}
       </div>

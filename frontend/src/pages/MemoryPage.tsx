@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, FileEdit, FileText, FolderOpen, TriangleAlert } from 'lucide-react';
 
 import {
+  TASK_PERIODS,
   fetchMemory,
   fetchRepoMemories,
   fetchRepoMemoryFile,
@@ -142,12 +143,13 @@ function TaskHistory() {
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [repo, setRepo] = useState<string>('');
+  const [days, setDays] = useState(7);
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const got = await fetchMemory();
+        const got = await fetchMemory({ days });
         if (alive) {
           setItems(got);
           setError(null);
@@ -162,7 +164,7 @@ function TaskHistory() {
       alive = false;
       clearInterval(t);
     };
-  }, []);
+  }, [days]);
 
   const repos = useMemo(() => {
     const counts = new Map<string, number>();
@@ -184,6 +186,29 @@ function TaskHistory() {
   return (
     <div className="flex flex-col flex-1 overflow-hidden">
         <header className="mb-4 shrink-0">
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+            <label className="flex items-center gap-1.5">
+              Period
+              <select
+                aria-label="Period"
+                value={days}
+                onChange={(e) => setDays(Number(e.target.value))}
+                className="rounded-lg px-2 py-1 text-xs"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  color: 'var(--color-text-secondary)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                {TASK_PERIODS.map((p) => (
+                  <option key={p.days} value={p.days}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span>The last 7 days by default, up to 3 months. Older tasks are deleted automatically.</span>
+          </div>
           <div className="flex flex-wrap gap-2">
             <button className="px-3 py-1 rounded-full text-xs cursor-pointer" style={chip(!repo)} onClick={() => setRepo('')}>
               All repos ({items.length})
@@ -209,7 +234,7 @@ function TaskHistory() {
             </div>
           ) : shown.length === 0 ? (
             <div className="text-center py-12 text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-              Nothing yet. Each finished Claude Code task will be summarised here.
+              {days > 7 ? 'No task in this period.' : 'No task in the last 7 days. Each finished Claude Code task will be summarised here.'}
             </div>
           ) : (
             shown.map((it, i) => (

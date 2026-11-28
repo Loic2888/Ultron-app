@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Trash2 } from 'lucide-react';
+import { Copy, Search, Trash2 } from 'lucide-react';
 
-import { clearServerLogs, fetchLogs, formatStamp, type LogItem } from '../lib/journalApi';
+import { LOG_PERIODS, clearServerLogs, fetchLogs, formatStamp, type LogItem } from '../lib/journalApi';
 
 const LEVEL_COLORS: Record<string, string> = {
   info: 'var(--color-text)',
@@ -13,16 +13,18 @@ const LEVEL_COLORS: Record<string, string> = {
 export function LogsPage() {
   const [entries, setEntries] = useState<LogItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [days, setDays] = useState(7);
+  const [query, setQuery] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
-      setEntries(await fetchLogs());
+      setEntries(await fetchLogs({ days, q: query }));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [days, query]);
 
   useEffect(() => {
     void load();
@@ -72,8 +74,41 @@ export function LogsPage() {
           </div>
           <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
             Every action of the workbench, saved on this machine: repos opened, Claude Code messages and answers,
-            approvals, terminals, files saved, Ultron actions.
+            approvals, terminals, files saved, Ultron actions. The last 7 days are shown; search or pick a longer
+            period to go back up to 6 months. Older logs are deleted automatically.
           </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+              Period
+              <select
+                aria-label="Period"
+                value={days}
+                onChange={(e) => setDays(Number(e.target.value))}
+                className="rounded-lg px-2 py-1 text-xs"
+                style={btn}
+              >
+                {LOG_PERIODS.map((p) => (
+                  <option key={p.days} value={p.days}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 py-1 text-xs"
+              style={btn}
+            >
+              <Search size={12} />
+              <input
+                aria-label="Search the logs"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search (text, category, repo)…"
+                className="min-w-0 flex-1 bg-transparent outline-none"
+                style={{ color: 'var(--color-text)' }}
+              />
+            </label>
+          </div>
         </header>
 
         <div
@@ -86,7 +121,7 @@ export function LogsPage() {
             </div>
           ) : entries.length === 0 ? (
             <div className="text-center py-12" style={{ color: 'var(--color-text-tertiary)' }}>
-              No log entries yet. Open a repo or talk to Claude Code and it will appear here.
+              {query.trim() || days > 7 ? 'No log matches this search or period.' : 'No log entries in the last 7 days. Open a repo or talk to Claude Code and it will appear here.'}
             </div>
           ) : (
             entries.map((entry, i) => (
