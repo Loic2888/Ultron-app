@@ -23,12 +23,19 @@ exécutés par `server/integrations.py`.
 | `github_overview` | lecture | mes PR ouvertes, celles à relire |
 | `github_list` | lecture | PR ou tickets d'un repo |
 | `github_pr` | lecture | état d'une PR et de ses vérifications |
-| `ask_connectors` | lecture | question sur mail, agenda, Linear, Slack, Vercel, Drive, réunions (liste fixe d'outils en lecture seule ; peut laisser un **brouillon** Gmail) |
+| `ask_connectors` | lecture | question sur mail, agenda, Linear, Slack, Vercel, Drive, réunions : **ouvre une fenêtre Claude Code** (liste d'outils en lecture seule donnée dans la consigne ; peut laisser un **brouillon** Gmail) |
 | `github_comment` | **approbation** | commentaire sur une PR ou un ticket |
 | `git_push` | **approbation** | pousse la branche de travail (jamais main/master, jamais forcé) |
 | `github_create_pr` | **approbation** | ouvre une PR depuis la branche poussée |
 | `mail_send` | **approbation** | envoie un mail en texte simple (1 à 5 destinataires) |
-| `calendar_create_event` | **approbation** | crée un évènement Google Agenda (connecteur déjà branché ; les invités reçoivent une invitation) |
+| `calendar_create_event` | **approbation** | crée un évènement Google Agenda **via une fenêtre Claude Code** (les invités reçoivent une invitation) |
+
+Les deux outils de connecteurs passent par une **fenêtre Claude Code** ouverte
+sur l'écran (pont d'écran) : les connecteurs claude.ai ne se chargent pas dans un
+`claude -p --tools ""` ni avec `--no-session-persistence`. Il faut donc un
+navigateur ouvert et un repo actif ; la fenêtre reste visible. Les connecteurs
+coupés dans « Accounts & connectors » sont retirés de la consigne (le Calendar
+coupé refuse la création côté serveur).
 
 Garde-fous, imposés en code (comme `create_repo` / `delete_path`) :
 - l'approbation porte sur **l'appel exact** (usage unique, 120 s) ; la carte

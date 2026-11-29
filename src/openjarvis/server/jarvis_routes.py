@@ -64,7 +64,6 @@ INTEGRATION_CALLS: dict[str, Any] = {
         a.get("repo"), str(a.get("kind") or "pr"), str(a.get("state") or "open")
     ),
     "github_pr": lambda a: integrations.github_pr(a.get("repo"), a.get("number")),
-    "ask_connectors": lambda a: integrations.ask_connectors(a.get("question")),
     "github_comment": lambda a: integrations.github_comment(
         a.get("repo"), str(a.get("kind") or ""), a.get("number"), a.get("body")
     ),
@@ -72,7 +71,18 @@ INTEGRATION_CALLS: dict[str, Any] = {
     "github_create_pr": lambda a: integrations.github_create_pr(
         a.get("path"), a.get("title"), a.get("body") or "", a.get("base") or "main"
     ),
-    "calendar_create_event": lambda a: integrations.calendar_create_event(
+    "mail_send": lambda a: integrations.mail_send(
+        a.get("to"), a.get("subject"), a.get("body")
+    ),
+}
+
+
+# Tools done by a Claude Code window: the connectors only load in a normal
+# session, so the server writes the instruction and a window carries it out
+# (the owner already accepted the exact call for the sensitive ones).
+WINDOW_JOBS: dict[str, Any] = {
+    "ask_connectors": lambda a: integrations.connectors_prompt(a.get("question")),
+    "calendar_create_event": lambda a: integrations.calendar_event_prompt(
         a.get("title"),
         a.get("start"),
         a.get("end"),
@@ -80,10 +90,8 @@ INTEGRATION_CALLS: dict[str, Any] = {
         a.get("location") or "",
         a.get("description") or "",
     ),
-    "mail_send": lambda a: integrations.mail_send(
-        a.get("to"), a.get("subject"), a.get("body")
-    ),
 }
+WINDOW_WAIT_SECONDS = 120.0
 
 
 class EnabledBody(BaseModel):
@@ -162,6 +170,24 @@ class Bridge:
             return False
         fut.set_result(outcome)
         return True
+
+
+async def _window_job(bridge: Bridge, prompt: str) -> dict[str, Any]:
+    """Open a Claude Code window with *prompt* and wait for its answer."""
+    opened = await bridge.call("new_claude_tab", {"prompt": prompt})
+    if not opened.get("ok"):
+        return opened
+    chat = (opened.get("result") or {}).get("chat")
+    if not chat:
+        return {"ok": False, "error": "The Claude Code window did not open."}
+    done = await bridge.call(
+        "read_chat",
+        {"chat": chat, "wait_seconds": WINDOW_WAIT_SECONDS, "max_chars": 3000},
+        timeout=SCREEN_TIMEOUT + WINDOW_WAIT_SECONDS,
+    )
+    if done.get("ok") and isinstance(done.get("result"), dict):
+        done["result"]["chat"] = chat  # so Ultron can follow it with read_chat
+    return done
 
 
 def _bridge(request: Request) -> Bridge:
@@ -468,6 +494,9 @@ def create_jarvis_router() -> APIRouter:
                 }
             if name == "delete_path":
                 return {"ok": True, "result": delete_path(str(args.get("path", "")))}
+            if name in WINDOW_JOBS:
+                prompt = await asyncio.to_thread(WINDOW_JOBS[name], args)
+                return await _window_job(_bridge(request), prompt)
             if name in INTEGRATION_CALLS:
                 result = await asyncio.to_thread(INTEGRATION_CALLS[name], args)
                 return {"ok": True, "result": result}
