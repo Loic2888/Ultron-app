@@ -93,28 +93,22 @@ class TestSwitches:
     def test_calendar_and_mail_refuse_when_off(self):
         st.set_enabled("connector:Google Calendar", False)
         with pytest.raises(ValueError, match="turned off"):
-            itg.calendar_create_event("t", "2026-12-03T10:00", "2026-12-03T11:00")
+            itg.calendar_event_prompt("t", "2026-12-03T10:00", "2026-12-03T11:00")
         st.set_enabled("mail", False)
         with pytest.raises(ValueError, match="turned off"):
             itg.mail_send("a@b.fr", "s", "b")
 
-    def test_ask_connectors_drops_the_tools_of_a_disabled_connector(self, monkeypatch):
-        rec = Recorder("ok")
-        monkeypatch.setattr(itg, "_run", rec)
-        monkeypatch.setattr(itg.shutil, "which", lambda *a, **k: "/bin/claude")
+    def test_the_prompt_drops_the_tools_of_a_disabled_connector(self):
         st.set_enabled("connector:Gmail", False)
-        itg.ask_connectors("q")
-        cmd = rec.calls[0]["cmd"]
-        allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
-        assert not any("_Gmail__" in t for t in allowed)
-        assert any("Google_Calendar" in t for t in allowed)
+        text = itg.connectors_prompt("q")
+        assert "Gmail__" not in text
+        assert "Google_Calendar__" in text
 
-    def test_ask_connectors_with_everything_off(self, monkeypatch):
-        monkeypatch.setattr(itg, "_run", Recorder("ok"))
+    def test_with_everything_off_there_is_no_prompt(self):
         for t in itg.READ_ONLY_CONNECTOR_TOOLS:
             st.set_enabled(st.connector_key(st.tool_connector(t) or ""), False)
         with pytest.raises(ValueError, match="turned off"):
-            itg.ask_connectors("q")
+            itg.connectors_prompt("q")
 
 
 class TestMailAccount:

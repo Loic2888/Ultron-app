@@ -158,34 +158,17 @@ class TestPush:
 
 
 class TestConnectors:
-    def test_runs_claude_read_only_without_builtin_tools(self, monkeypatch):
-        rec = Recorder("Two mails.")
-        monkeypatch.setattr(itg, "_run", rec)
-        monkeypatch.setattr(itg.shutil, "which", lambda *a, **k: "/bin/claude")
-        assert itg.ask_connectors("my mails?") == "Two mails."
-        call = rec.calls[0]
-        cmd = call["cmd"]
-        assert call["stdin"] == "my mails?"
-        assert cmd[cmd.index("--tools") + 1] == ""
-        assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
-        allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
-        assert allowed == list(itg.READ_ONLY_CONNECTOR_TOOLS)
-        assert "Bash" not in allowed and not any("send" in t for t in allowed)
+    def test_prompt_lists_only_read_only_tools_and_the_question(self):
+        text = itg.connectors_prompt("my mails?")
+        assert text.endswith("my mails?")
+        assert "Gmail__search_threads" in text and "Slack__slack_read_channel" in text
+        assert "slack_send" not in text and "Gmail__send" not in text
+        assert "Do not edit files, run commands" in text
 
-    def test_rejects_empty_and_huge_questions(self, monkeypatch):
-        monkeypatch.setattr(itg, "_run", Recorder("x"))
+    def test_rejects_empty_and_huge_questions(self):
         for q in ("", "  ", "x" * 2001):
             with pytest.raises(ValueError):
-                itg.ask_connectors(q)
-
-    def test_model_name_is_sanitized(self, monkeypatch):
-        rec = Recorder("ok")
-        monkeypatch.setattr(itg, "_run", rec)
-        monkeypatch.setattr(itg.shutil, "which", lambda *a, **k: "/bin/claude")
-        monkeypatch.setenv("OPENULTRON_CONNECTORS_MODEL", "x; rm -rf ~")
-        itg.ask_connectors("q")
-        cmd = rec.calls[0]["cmd"]
-        assert cmd[cmd.index("--model") + 1] == "haiku"
+                itg.connectors_prompt(q)
 
 
 class FakeSMTP:
@@ -277,20 +260,12 @@ class TestCalendar:
             **kw,
         }
 
-    def test_only_the_create_event_tool_is_allowed(self, monkeypatch):
-        rec = Recorder("Done.")
-        monkeypatch.setattr(itg, "_run", rec)
-        monkeypatch.setattr(itg.shutil, "which", lambda *a, **k: "/bin/claude")
-        out = itg.calendar_create_event(**self.ok(attendees=["a@b.fr"]))
-        assert out == "Done."
-        call = rec.calls[0]
-        cmd = call["cmd"]
-        assert cmd[cmd.index("--allowedTools") + 1] == (
-            "mcp__claude_ai_Google_Calendar__create_event"
-        )
-        assert cmd[cmd.index("--tools") + 1] == ""
-        sent = json.loads(call["stdin"])
+    def test_prompt_carries_the_event_exactly(self):
+        text = itg.calendar_event_prompt(**self.ok(attendees=["a@b.fr"]))
+        assert "create_event" in text and "no other tool" in text
+        sent = json.loads(text.split("\n\n", 1)[1])
         assert sent["title"] == "Point projet" and sent["guests"] == ["a@b.fr"]
+        assert sent["start"] == "2026-12-03T14:30"
 
     @pytest.mark.parametrize(
         "bad",
@@ -305,12 +280,9 @@ class TestCalendar:
             {"attendees": ["a@b.fr"] * 11},
         ],
     )
-    def test_bad_events_are_refused(self, monkeypatch, bad):
-        rec = Recorder("x")
-        monkeypatch.setattr(itg, "_run", rec)
+    def test_bad_events_are_refused(self, bad):
         with pytest.raises(ValueError):
-            itg.calendar_create_event(**self.ok(**bad))
-        assert rec.calls == []
+            itg.calendar_event_prompt(**self.ok(**bad))
 
     def test_the_owner_sees_the_event_and_the_guests(self):
         text = itg.describe("calendar_create_event", self.ok(attendees=["a@b.fr"]))

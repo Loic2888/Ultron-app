@@ -269,8 +269,16 @@ class Session:
     @property
     def claude_mode(self) -> str:
         """What ``claude`` is told. "custom" runs as plain "default" and every
-        question is decided by our own rules (see custom_rules)."""
-        return "default" if self.permission_mode == "custom" else self.permission_mode
+        question is decided by our own rules (see custom_rules).
+
+        Ultron always runs as "default": in "auto" claude lets some MCP tools
+        through without asking us, so the owner's Accept card for a sensitive
+        tool never appeared. Here ``jarvis_policy.decide`` answers every request
+        by code (safe: allow, sensitive: ask the owner, anything else: deny), so
+        nothing extra is asked of the owner for the safe tools."""
+        if self.kind == "jarvis" or self.permission_mode == "custom":
+            return "default"
+        return self.permission_mode
 
     def summary(self) -> dict[str, Any]:
         return {

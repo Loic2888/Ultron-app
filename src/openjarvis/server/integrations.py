@@ -39,7 +39,6 @@ from openjarvis.server.workspace_routes import resolve_inside_home
 MAX_OUTPUT = 6000
 GH_TIMEOUT = 40
 GIT_TIMEOUT = 120
-CONNECTOR_TIMEOUT = 150
 PROTECTED_BRANCHES = {"main", "master"}
 MAX_RECIPIENTS = 5
 MAX_MAIL_BODY = 20000
@@ -347,52 +346,39 @@ def github_create_pr(
 # -- Connectors (read only) ------------------------------------------------
 
 
-def _run_claude(prompt: str, allowed: tuple[str, ...], system: str) -> str:
-    """One-shot ``claude`` (subscription, no built-in tools, fixed tool list)."""
-    binary = shutil.which("claude", path=_env().get("PATH"))
-    if binary is None:
-        raise ValueError("claude is not installed.")
-    model = os.environ.get("OPENULTRON_CONNECTORS_MODEL", "").strip() or "haiku"
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", model):
-        model = "haiku"
-    return _run(
-        [
-            binary, "-p", "--output-format", "text", "--tools", "",
-            "--permission-mode", "dontAsk", "--disable-slash-commands",
-            "--no-session-persistence", "--model", model,
-            "--append-system-prompt", system,
-            "--allowedTools", ",".join(allowed),
-        ],
-        stdin=prompt,
-        cwd=Path.home(),
-        timeout=CONNECTOR_TIMEOUT,
-    )  # fmt: skip
+def connectors_prompt(question: str) -> str:
+    """The instruction for a Claude Code window that answers from the connectors.
 
-
-def ask_connectors(question: str) -> str:
-    """Answer a question from the owner's connected services, read-only."""
+    The window (not a hidden process) has the connectors: they only load in a
+    normal session. The services the owner turned off for Ultron are named in
+    the instruction and the read-only tool list is limited to the others.
+    """
     text = str(question or "").strip()
     if not text or len(text) > 2000:
         raise ValueError("The question must have 1 to 2000 characters.")
     disabled = isettings.load_disabled()
-    allowed = tuple(
+    allowed = [
         t
         for t in READ_ONLY_CONNECTOR_TOOLS
         if isettings.connector_key(isettings.tool_connector(t) or "") not in disabled
-    )
+    ]
     if not allowed:
         raise ValueError("Every connector is turned off in Integrations.")
-    out = _run_claude(text, allowed, CONNECTOR_PROMPT)
-    return _clip(out) or "No answer."
+    names = ", ".join(t.removeprefix("mcp__claude_ai_") for t in allowed)
+    return (
+        f"{CONNECTOR_PROMPT} Use only these connector tools: {names}. "
+        "Do not edit files, run commands or use any other tool.\n\nQuestion:\n"
+        f"{text}"
+    )
 
 
 # -- Calendar (write, through the Google Calendar connector) ---------------
 
-CALENDAR_WRITE_TOOLS = ("mcp__claude_ai_Google_Calendar__create_event",)
 MAX_GUESTS = 10
 _WHEN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?$")
 CALENDAR_PROMPT = (
-    "You create exactly one calendar event with the create_event tool, using the "
+    "You create exactly one calendar event with the Google Calendar create_event "
+    "tool and no other tool (no file, no command), using the "
     "JSON you are given and nothing else: same title, times, guests, place and "
     "description. A time without an offset is in the owner's calendar time zone. "
     "Never create a second event, never edit or delete anything. Then say in one "
@@ -410,7 +396,7 @@ def _when(value: Any, label: str) -> datetime:
         raise ValueError(f"{label} is not a real date.") from exc
 
 
-def calendar_create_event(
+def calendar_event_prompt(
     title: str,
     start: str,
     end: str,
@@ -418,7 +404,7 @@ def calendar_create_event(
     location: str = "",
     description: str = "",
 ) -> str:
-    """Create one event in the owner's Google Calendar (guests get an invitation)."""
+    """The instruction for a Claude Code window that creates one calendar event."""
     _require("connector:Google Calendar", "The Google Calendar connector")
     heading = str(title or "").strip()
     if not heading or len(heading) > 200 or "\n" in heading:
@@ -442,8 +428,7 @@ def calendar_create_event(
         "location": place,
         "description": notes,
     }
-    out = _run_claude(json.dumps(event), CALENDAR_WRITE_TOOLS, CALENDAR_PROMPT)
-    return _clip(out, 600) or "No answer."
+    return f"{CALENDAR_PROMPT}\n\n{json.dumps(event, ensure_ascii=False)}"
 
 
 # -- Mail sending (SMTP, optional) -----------------------------------------

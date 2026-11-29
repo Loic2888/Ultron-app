@@ -228,7 +228,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    d'écriture) ; elle n'agit que par ses outils MCP (`server/jarvis_mcp.py`,
    table dans `server/jarvis_policy.py`) : `list_workspace`, `find_repos`,
    `open_repo`, `new_claude_tab`, `new_terminal`, `send_prompt`, `read_chat`
-   (sûrs) et `create_repo`, `delete_path` (**sensibles**). Tourne toujours en mode `auto` (forcé côté serveur, comme pour le robot téléphone) : sans outil intégré, le vrai contrôle est celui ci-dessous. Règle imposée **en
+   (sûrs) et `create_repo`, `delete_path` (**sensibles**). Affiché en mode `auto` (forcé côté serveur, comme pour le robot téléphone) mais `claude` est lancé en **`default`** : en `auto` il laissait passer des outils MCP sans rien demander, donc la carte Accepter/Refuser des outils sensibles n'apparaissait jamais ; en `default`, `decide()` répond à chaque demande par le code, sans question de plus pour les outils sûrs. Le vrai contrôle est celui ci-dessous. Règle imposée **en
    code, à deux endroits** : (1) quand `claude` demande un outil, `decide()`
    autorise les outils sûrs, demande à Loïc pour les sensibles (carte
    Accepter/Refuser) et refuse tout le reste ; (2) à l'exécution,
@@ -240,7 +240,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    côté front `JarvisBridge.tsx` + `jarvisBridge.ts`. Le MCP s'authentifie avec
    un secret propre à la session (fichier 0600 dans un dossier 0700, jamais en
    ligne de commande), pas avec le jeton du navigateur. Intégrations (`server/integrations.py`, `docs/integrations.md`) : GitHub par `gh`,
-   connecteurs Claude en lecture seule (`ask_connectors`), envoi de mail SMTP ;
+   connecteurs Claude en lecture seule (`ask_connectors`) et création d'évènement (`calendar_create_event`) **par une fenêtre Claude Code** que le serveur ouvre via le pont d'écran (les connecteurs ne se chargent pas dans un `claude -p --tools ""` ni avec `--no-session-persistence`) : il faut donc un navigateur ouvert et un repo ; envoi de mail SMTP ;
    `github_comment`, `git_push` (jamais main, jamais forcé), `github_create_pr`
    et `mail_send` sont **sensibles** (approbation de l'appel exact). Limites : il ne tape pas dans les terminaux ; une seule fenêtre de
    navigateur doit être ouverte pour que les commandes d'écran aboutissent.

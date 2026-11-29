@@ -644,7 +644,9 @@ class TestJarvisSession:
         assert cfg["env"]["JARVIS_SECRET"] == a.secret(sid)
         assert cfg["env"]["JARVIS_API"].startswith("http://127.0.0.1:")
         assert "Ultron" in argv[argv.index("--append-system-prompt") + 1]
-        assert argv[argv.index("--permission-mode") + 1] == "auto"
+        # "default", not "auto": in auto claude lets some MCP tools through
+        # without asking us, so the owner's Accept card never appeared.
+        assert argv[argv.index("--permission-mode") + 1] == "default"
         assert "--resume" not in argv
 
     def test_the_private_config_is_removed_when_the_chat_closes(
@@ -798,23 +800,61 @@ class TestIntegrationTools:
         other = {**args, "body": "Changed"}
         assert a.tool(a.secret(sid), "mail_send", other).json()["ok"] is False
 
-    def test_a_safe_tool_runs_and_errors_are_reported(
+    def test_connector_questions_go_through_a_claude_code_window(
         self, home, fake_jarvis, japi, monkeypatch
     ):
-        from openjarvis.server import integrations
+        seen = []
 
-        monkeypatch.setattr(integrations, "ask_connectors", lambda q: f"re: {q}")
+        async def fake_call(self, name, args, timeout=0):
+            seen.append((name, args))
+            if name == "new_claude_tab":
+                return {"ok": True, "result": {"chat": "c1", "prompt_sent": True}}
+            return {"ok": True, "result": {"busy": False, "last_answer": "Two mails."}}
+
+        monkeypatch.setattr(jr.Bridge, "call", fake_call)
         a = japi()
         sid = a.session(home)
         res = a.tool(a.secret(sid), "ask_connectors", {"question": "mails?"}).json()
-        assert res == {"ok": True, "result": "re: mails?"}
+        assert res["ok"] is True
+        assert res["result"]["last_answer"] == "Two mails."
+        assert res["result"]["chat"] == "c1"
+        assert [n for n, _ in seen] == ["new_claude_tab", "read_chat"]
+        assert seen[0][1]["prompt"].endswith("mails?")
+        assert seen[1][1]["chat"] == "c1"
 
-        def boom(q):
-            raise ValueError("claude is not installed.")
+    def test_the_window_job_needs_a_screen_and_checks_the_question(
+        self, home, fake_jarvis, japi
+    ):
+        a = japi()
+        sid = a.session(home)
+        none = a.tool(a.secret(sid), "ask_connectors", {"question": "mails?"}).json()
+        assert none["ok"] is False and "screen" in none["error"].lower()
+        empty = a.tool(a.secret(sid), "ask_connectors", {"question": " "}).json()
+        assert empty["ok"] is False and "question" in empty["error"].lower()
 
-        monkeypatch.setattr(integrations, "ask_connectors", boom)
-        res = a.tool(a.secret(sid), "ask_connectors", {"question": "x"}).json()
-        assert res["ok"] is False and "not installed" in res["error"]
+    def test_calendar_event_needs_the_owner_then_opens_a_window(
+        self, home, fake_jarvis, japi, monkeypatch
+    ):
+        prompts = []
+
+        async def fake_call(self, name, args, timeout=0):
+            if name == "new_claude_tab":
+                prompts.append(args["prompt"])
+                return {"ok": True, "result": {"chat": "c2"}}
+            return {"ok": True, "result": {"busy": False, "last_answer": "Created."}}
+
+        monkeypatch.setattr(jr.Bridge, "call", fake_call)
+        a = japi()
+        sid = a.session(home)
+        args = {"title": "T", "start": "2026-12-03T10:00", "end": "2026-12-03T11:00"}
+        refused = a.tool(a.secret(sid), "calendar_create_event", args).json()
+        assert refused["ok"] is False and not prompts
+        a.grant(sid, "calendar_create_event", args)
+        ok = a.tool(a.secret(sid), "calendar_create_event", args).json()
+        assert ok["ok"] is True and len(prompts) == 1 and '"title": "T"' in prompts[0]
+        assert (
+            a.tool(a.secret(sid), "calendar_create_event", args).json()["ok"] is False
+        )
 
     def test_status_endpoint_has_no_secret(self, home, fake_jarvis, japi, monkeypatch):
         from openjarvis.server import integration_settings
