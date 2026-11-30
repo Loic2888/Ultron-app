@@ -67,6 +67,25 @@ export const fetchMemory = (opts: { days?: number; q?: string; limit?: number } 
     (r) => r.entries,
   );
 
+/** One message between a Claude Code window and a sub-agent (server/agent_chat.py). */
+export interface AgentChatItem {
+  ts: number;
+  repo: string;
+  chat: string;
+  agent: string;
+  from: string;
+  to: string;
+  kind: 'delegate' | 'action' | 'report';
+  text: string;
+  task: string;
+  ok: boolean;
+}
+
+export const fetchAgentChat = (opts: { days?: number; q?: string; limit?: number } = {}) =>
+  call<{ entries: AgentChatItem[] }>(`/v1/journal/agent-chat${journalQuery({ limit: 2000, ...opts })}`).then(
+    (r) => r.entries,
+  );
+
 export interface RepoMemory {
   slug: string;
   repo: string;

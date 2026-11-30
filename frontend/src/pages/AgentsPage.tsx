@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { SpecialistsPanel } from '../components/Workbench/SpecialistsPanel';
+import { AgentChatPanel } from '../components/Workbench/AgentChatPanel';
 import { useAppStore } from '../lib/store';
 import {
   fetchManagedAgents,
@@ -3430,7 +3431,7 @@ export function AgentsPage() {
   const [channels, setChannels] = useState<ChannelBinding[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [showWizard, setShowWizard] = useState(false);
-  const [listTab, setListTab] = useState<'specialists' | 'autonomous'>('specialists');
+  const [listTab, setListTab] = useState<'specialists' | 'autonomous' | 'chat' | 'messaging'>('specialists');
   const [detailTab, setDetailTab] = useState<'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs'>('interact');
 
   const refresh = useCallback(async () => {
@@ -3924,6 +3925,8 @@ export function AgentsPage() {
         {([
           ['specialists', 'Specialists'],
           ['autonomous', 'Autonomous agents'],
+          ['chat', 'Agent chat'],
+          ['messaging', 'Messaging Channels'],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -3944,6 +3947,18 @@ export function AgentsPage() {
       </div>
 
       {listTab === 'specialists' && <SpecialistsPanel />}
+
+      {listTab === 'chat' && <AgentChatPanel />}
+
+      {listTab === 'messaging' && (
+        managedAgents[0] ? (
+          <MessagingTab agentId={managedAgents[0].id} />
+        ) : (
+          <div className="p-4 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+            No autonomous agent yet. Messaging channels are linked to an agent: create one in the Autonomous agents tab first.
+          </div>
+        )
+      )}
 
       {listTab === 'autonomous' && (
         <>
