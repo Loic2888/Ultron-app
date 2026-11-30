@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { agentPrompt, emptySpecialist, specialistProblem } from './specialistsModel';
+import { agentPrompt, agentSlug, emptySpecialist, specialistProblem } from './specialistsModel';
 
 const ok = { ...emptySpecialist(), name: 'security', description: 'Audits code', prompt: 'Be careful.' };
 
@@ -25,5 +25,14 @@ describe('specialistProblem', () => {
 describe('agentPrompt', () => {
   it('asks Claude Code to use the agent', () => {
     expect(agentPrompt('security', '  audit this repo ')).toBe('Use the security agent to: audit this repo');
+  });
+});
+
+describe('agentSlug', () => {
+  it('turns a display name into a valid name while typing', () => {
+    expect(agentSlug('Jason Bourne')).toBe('jason-bourne');
+    expect(agentSlug('Jason  Bourne ')).toBe('jason-bourne-');
+    expect(agentSlug('Éloïse_X!')).toBe('eloise-x-');
+    expect(agentSlug('-x')).toBe('x');
   });
 });

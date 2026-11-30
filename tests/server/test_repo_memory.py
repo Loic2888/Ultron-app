@@ -110,3 +110,43 @@ def test_routes_need_the_token(tmp_path):
         client.get(f"/v1/memory/repos/{slug}/files/repo.json", headers=good).status_code
         == 404
     )
+
+
+class TestAgentMemory:
+    def test_an_agent_may_write_notes_in_its_folder_and_sub_folders(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        folder = rm.ensure_agent_memory("jason-bourne")
+        root = rm.agents_memory_root()
+
+        def ok(path, tool="Write"):
+            return rm.allows(tool, {"file_path": str(path)}, root, rm.AGENT_SUFFIXES)
+
+        assert ok(folder / "techniques" / "jwt" / "alg-none.md")
+        assert ok(folder / "audits" / "app.json") and ok(folder / "INDEX.md", "Read")
+
+    def test_code_outside_or_through_a_link_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        folder = rm.ensure_agent_memory("jason-bourne")
+        root = rm.agents_memory_root()
+        (folder / "link").symlink_to(tmp_path)
+
+        def ok(path, tool="Write"):
+            return rm.allows(tool, {"file_path": str(path)}, root, rm.AGENT_SUFFIXES)
+
+        assert not ok(folder / "run.sh") and not ok(folder / "tool.py")
+        assert not ok(tmp_path / "elsewhere.md")
+        assert not ok(folder / "link" / "x.md")
+        assert not rm.allows("Bash", {"command": "ls"}, root, rm.AGENT_SUFFIXES)
+
+    def test_bad_agent_names_are_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        for name in ("", "../x", "Has Space", "a"):
+            with pytest.raises(ValueError):
+                rm.ensure_agent_memory(name)
+
+    def test_agent_folders_are_not_listed_as_repos(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        rm.ensure_agent_memory("jason-bourne")
+        assert rm.list_repos() == []

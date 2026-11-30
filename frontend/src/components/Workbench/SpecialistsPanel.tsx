@@ -10,7 +10,7 @@ import {
   type Specialist,
   type SpecialistsData,
 } from '../../lib/specialistsApi';
-import { agentPrompt, emptySpecialist, specialistProblem } from '../../lib/specialistsModel';
+import { agentPrompt, agentSlug, emptySpecialist, specialistProblem } from '../../lib/specialistsModel';
 import { useClaude } from './claudeStore';
 import { basename } from './workspaceModel';
 import { useWorkspace } from './workspaceStore';
@@ -172,14 +172,14 @@ export function SpecialistsPanel() {
           </h3>
           <label className="text-xs" style={muted}>
             Name
-            <input aria-label="Agent name" value={editing.agent.name} disabled={!editing.isNew} onChange={(e) => set({ name: e.target.value.toLowerCase() })} placeholder="security" spellCheck={false} className="mt-1 w-full rounded-lg px-2 py-1.5 text-xs disabled:opacity-60" style={field} />
+            <input aria-label="Agent name" value={editing.agent.name} disabled={!editing.isNew} onChange={(e) => set({ name: agentSlug(e.target.value) })} placeholder="security (or Jason Bourne → jason-bourne)" spellCheck={false} className="mt-1 w-full rounded-lg px-2 py-1.5 text-xs disabled:opacity-60" style={field} />
           </label>
           <label className="text-xs" style={muted}>
             What is it for? (one sentence: Claude Code reads it to know when to call the agent)
             <input aria-label="Agent description" value={editing.agent.description} onChange={(e) => set({ description: e.target.value })} className="mt-1 w-full rounded-lg px-2 py-1.5 text-xs" style={field} />
           </label>
           <div className="text-xs" style={muted}>
-            What it may use
+            What it may use {editing.agent.tools.length === 0 && <strong>(nothing ticked = every tool)</strong>}
             <div className="mt-1 flex flex-wrap gap-2">
               {data.tools.map((tool) => (
                 <label key={tool} className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1" style={btn}>

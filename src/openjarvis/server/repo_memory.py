@@ -148,6 +148,41 @@ def prompt_for(directory: Path) -> str:
     )
 
 
+# -- specialist agents' own memory ---------------------------------------------
+
+AGENT_SUFFIXES = (".md", ".txt", ".json", ".csv", ".yml", ".yaml")
+AGENT_SEED_FILES: dict[str, str] = {
+    "INDEX.md": (
+        "# Index de ma mémoire\n\n"
+        "Une ligne par fichier : `dossier/nom.md` — de quoi il parle. À lire en "
+        "premier. Je crée les sous-dossiers qui me servent.\n"
+    ),
+    "notes.md": (
+        "# Notes\n\n"
+        "Ce que j'ai appris et qui me rend plus efficace : méthodes, pièges, "
+        "outils, ce qui marche.\n"
+    ),
+}
+
+
+def agents_memory_root() -> Path:
+    """``…/memory/agents``: one folder per specialist agent (never a repo's)."""
+    return memory_root() / "agents"
+
+
+def ensure_agent_memory(name: str) -> Path:
+    """The memory folder of the specialist *name*, with its starter files."""
+    if not re.fullmatch(r"[a-z][a-z0-9-]{1,38}[a-z0-9]", name or ""):
+        raise ValueError("Invalid agent name.")
+    directory = agents_memory_root() / name
+    directory.mkdir(parents=True, exist_ok=True)
+    for fname, text in AGENT_SEED_FILES.items():
+        target = directory / fname
+        if not target.exists():
+            target.write_text(text, "utf-8")
+    return directory
+
+
 def is_inside(path: str, directory: Path) -> bool:
     """True when *path* (absolute, symlinks followed) is within *directory*."""
     if not path or not os.path.isabs(path):
@@ -160,14 +195,19 @@ def is_inside(path: str, directory: Path) -> bool:
         return False
 
 
-def allows(tool_name: Any, tool_input: Any, directory: Optional[Path]) -> bool:
-    """May this tool call run without asking? Only the repo's own memory files."""
+def allows(
+    tool_name: Any,
+    tool_input: Any,
+    directory: Optional[Path],
+    suffixes: tuple[str, ...] = (".md",),
+) -> bool:
+    """May this tool call run without asking? Only memory files (notes, no code)."""
     if directory is None or tool_name not in MEMORY_TOOLS:
         return False
     if not isinstance(tool_input, dict):
         return False
     path = str(tool_input.get("file_path") or "")
-    if not path.endswith(".md"):  # never repo.json or anything but notes
+    if not path.endswith(suffixes):  # never repo.json, scripts or code
         return False
     return is_inside(path, directory)
 
