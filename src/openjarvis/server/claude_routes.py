@@ -374,6 +374,9 @@ class Session:
                 repo_memory.prompt_for(self.memory_dir),
                 "--add-dir",
                 str(self.memory_dir),
+                # Where the specialist agents keep their own notes.
+                "--add-dir",
+                str(repo_memory.agents_memory_root()),
             ]
         if self.model:
             cmd += ["--model", self.model]
@@ -474,11 +477,19 @@ class Session:
                             },
                         )
                         return
-                if self.kind == "code" and repo_memory.allows(
-                    req.get("tool_name"), req.get("input"), self.memory_dir
+                if self.kind == "code" and (
+                    repo_memory.allows(
+                        req.get("tool_name"), req.get("input"), self.memory_dir
+                    )
+                    or repo_memory.allows(
+                        req.get("tool_name"),
+                        req.get("input"),
+                        repo_memory.agents_memory_root(),
+                        repo_memory.AGENT_SUFFIXES,
+                    )
                 ):
-                    # Its own repo's memory notes: the one thing it may touch
-                    # without asking.
+                    # Its own repo's memory notes, and the specialist agents'
+                    # notes: the only things it may touch without asking.
                     await self._reply(
                         rid,
                         {"behavior": "allow", "updatedInput": req.get("input") or {}},
@@ -564,6 +575,9 @@ class Session:
                         self.memory_dir is not None
                         and repo_memory.is_inside(path, self.memory_dir)
                     )  # its own memory notes are not "work on the repo"
+                    and not repo_memory.is_inside(
+                        path, repo_memory.agents_memory_root()
+                    )
                     and self._relative(path) not in turn["files"]
                 ):
                     turn["files"].append(self._relative(path))
@@ -832,6 +846,7 @@ async def make_session(
     if kind == "code":
         try:
             session.memory_dir = repo_memory.ensure_repo_memory(cwd)
+            repo_memory.agents_memory_root().mkdir(parents=True, exist_ok=True)
         except OSError:
             session.memory_dir = None  # no memory this time; the chat still works
     if resume:

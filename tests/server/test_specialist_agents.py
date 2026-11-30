@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from openjarvis.server import repo_memory
 from openjarvis.server import specialist_agents as sa
 
 OK = {
@@ -136,10 +137,53 @@ class TestManage:
 
 class TestTemplates:
     def test_every_template_is_valid_and_safe(self, home):
-        assert [t["id"] for t in sa.TEMPLATES] == ["cybersecurity"]
+        assert [t["id"] for t in sa.TEMPLATES] == ["jason-bourne", "cybersecurity"]
         for t in sa.TEMPLATES:
             sa.validate(t, t["name"])
-        prompt = sa.TEMPLATES[0]["prompt"]
+        prompt = sa.TEMPLATES[1]["prompt"]
         assert "Never work on main" in prompt and "Never push" in prompt
         assert "secure-me" in prompt and "Never print" in prompt
-        assert "Skill" in sa.TEMPLATES[0]["tools"]
+        assert "Skill" in sa.TEMPLATES[1]["tools"]
+
+
+class TestJasonBourne:
+    @pytest.fixture()
+    def bourne(self):
+        return sa.TEMPLATES[0]
+
+    def test_has_every_tool_and_both_audit_skills(self, bourne):
+        assert bourne["tools"] == []  # no list = every tool
+        for word in ("secure-me", "security-audit", "QUICK", "DEEP", "Mode:"):
+            assert word in bourne["prompt"]
+
+    def test_runs_on_opus_and_the_header_says_so(self, bourne):
+        assert bourne["model"] == "opus"
+        clean = sa.validate(bourne, bourne["name"])
+        assert "model: opus" in sa.render(clean)
+
+    def test_deep_audit_is_sized_and_never_a_pentest_unasked(self, bourne):
+        prompt = bourne["prompt"]
+        assert "never a pen test unless the owner explicitly asks" in prompt
+        for word in ("profile", "scope", "budget"):
+            assert word in prompt
+
+    def test_keeps_the_owners_guard_rails(self, bourne):
+        prompt = bourne["prompt"]
+        assert "never look for a way around it" in prompt
+        assert "never on main or master, never push" in prompt
+        assert "Never print, copy or commit a secret value" in prompt
+
+    def test_creating_it_makes_its_memory_folder_and_fills_the_path(self, home):
+        agent = sa.create("jason-bourne", sa.TEMPLATES[0])
+        folder = repo_memory.agents_memory_root() / "jason-bourne"
+        assert (folder / "INDEX.md").is_file() and (folder / "notes.md").is_file()
+        assert str(folder) in agent["prompt"] and "{MEMORY_DIR}" not in agent["prompt"]
+        text = (home / ".claude" / "agents" / "ultron-jason-bourne.md").read_text()
+        assert "tools:" not in text and str(folder) in text
+
+    def test_an_existing_memory_is_never_overwritten(self, home):
+        sa.create("jason-bourne", sa.TEMPLATES[0])
+        folder = repo_memory.agents_memory_root() / "jason-bourne"
+        (folder / "notes.md").write_text("mine")
+        sa.update("jason-bourne", sa.TEMPLATES[0])
+        assert (folder / "notes.md").read_text() == "mine"

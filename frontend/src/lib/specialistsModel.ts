@@ -27,3 +27,14 @@ export function specialistProblem(a: Specialist): string {
 export function agentPrompt(name: string, task: string): string {
   return `Use the ${name} agent to: ${task.trim()}`;
 }
+
+/** What the name field keeps while typing: `Jason Bourne` becomes `jason-bourne`. */
+export function agentSlug(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-/, '');
+}
