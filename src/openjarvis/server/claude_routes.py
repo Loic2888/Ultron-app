@@ -48,7 +48,13 @@ try:
 except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for claude routes")
 
-from openjarvis.server import custom_rules, jarvis_policy, journal, repo_memory
+from openjarvis.server import (
+    agent_chat,
+    custom_rules,
+    jarvis_policy,
+    journal,
+    repo_memory,
+)
 from openjarvis.server.terminal_routes import terminal_env
 from openjarvis.server.workspace_routes import guard, resolve_inside_home
 
@@ -252,10 +258,14 @@ class Session:
         self.idle_task: Optional[asyncio.Task[None]] = None
         # The turn being answered, for the memory: prompt, files, tools.
         self.turn: Optional[dict[str, Any]] = None
+        # Briefs given to sub-agents and their reports (Agents > Agent chat).
+        self.agent_chat = agent_chat.Tracker(cwd, sid)
 
     # -- events --------------------------------------------------------
 
     async def emit(self, event: dict[str, Any]) -> None:
+        if self.kind == "code":
+            self.agent_chat.observe(event)
         async with self.cond:
             event = {"seq": self.next_seq, **event}
             self.next_seq += 1

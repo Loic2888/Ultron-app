@@ -42,9 +42,25 @@ LOG_DAYS_KEPT = 180
 LOG_DAYS_DEFAULT = 7
 TASK_DAYS_KEPT = 90
 TASK_DAYS_DEFAULT = 7
-RETENTION_DAYS = {"logs.jsonl": LOG_DAYS_KEPT, "memory.jsonl": TASK_DAYS_KEPT}
+AGENT_CHAT_DAYS_KEPT = 90
+AGENT_CHAT_DAYS_DEFAULT = 7
+MAX_CHAT_TEXT = 6000
+RETENTION_DAYS = {
+    "logs.jsonl": LOG_DAYS_KEPT,
+    "memory.jsonl": TASK_DAYS_KEPT,
+    "agent_chat.jsonl": AGENT_CHAT_DAYS_KEPT,
+}
 PRUNE_EVERY_SECONDS = 86_400.0
-SEARCH_KEYS = ("message", "category", "repo", "prompt", "answer", "files")
+SEARCH_KEYS = (
+    "message",
+    "category",
+    "repo",
+    "prompt",
+    "answer",
+    "files",
+    "agent",
+    "text",
+)
 MAX_QUERY = 200
 LEVELS = ("info", "warn", "error")
 MAX_TEXT = 600
@@ -239,6 +255,53 @@ def read_memory(
     return _read("memory.jsonl", limit, days=days, query=query)
 
 
+# -- agent chat ---------------------------------------------------------------
+
+
+def agent_message(
+    *,
+    repo: str,
+    chat: str,
+    agent: str,
+    sender: str,
+    to: str,
+    kind: str,
+    text: str,
+    task: str = "",
+    ok: bool = True,
+) -> None:
+    """One message between a Claude Code window and one of its sub-agents.
+
+    ``kind``: ``delegate`` (the window briefs the agent), ``action`` (the agent
+    uses a tool or a skill) or ``report`` (the agent hands its findings back).
+    Line breaks are kept: reports are written in markdown.
+    """
+    body = str(text or "").strip()
+    if len(body) > MAX_CHAT_TEXT:
+        body = body[: MAX_CHAT_TEXT - 1] + "…"
+    _append(
+        "agent_chat.jsonl",
+        {
+            "ts": int(time.time() * 1000),
+            "repo": repo,
+            "chat": chat,
+            "agent": _clip(agent, 80),
+            "from": _clip(sender, 80),
+            "to": _clip(to, 80),
+            "kind": kind,
+            "text": body,
+            "task": task,
+            "ok": ok,
+        },
+    )
+
+
+def read_agent_chat(
+    limit: int = 1000, days: Optional[int] = None, query: str = ""
+) -> list[dict[str, Any]]:
+    return _read("agent_chat.jsonl", limit, days=days, query=query)
+
+
 # -- last known plan usage ----------------------------------------------------
 
 
@@ -323,6 +386,22 @@ def create_journal_router() -> APIRouter:
         days = max(1, min(days, TASK_DAYS_KEPT))
         return {
             "entries": read_memory(max(1, min(limit, 2000)), days=days, query=q),
+            "days": days,
+        }
+
+    @router.get("/v1/journal/agent-chat")
+    async def get_agent_chat(
+        request: Request,
+        limit: int = 1000,
+        days: int = AGENT_CHAT_DAYS_DEFAULT,
+        q: str = "",
+    ) -> dict[str, Any]:
+        """What Claude Code windows and their sub-agents said to each other."""
+        guard(request)
+        prune_old()
+        days = max(1, min(days, AGENT_CHAT_DAYS_KEPT))
+        return {
+            "entries": read_agent_chat(max(1, min(limit, 5000)), days=days, query=q),
             "days": days,
         }
 

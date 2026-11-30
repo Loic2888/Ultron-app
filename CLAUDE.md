@@ -271,6 +271,14 @@ habituelles). Page Agents → Specialists (créer, modifier, supprimer vers
 `~/.jarvis-trash`, « Use »), modèle `cybersecurity` (audit `secure-me` puis
 correctifs sur une branche, jamais main). Ultron : outil `list_agents` puis
 consigne « Use the <nom> agent to … » envoyée à une fenêtre.
+**Agent chat** (Agents → Agent chat, `server/agent_chat.py`, `AgentChatPanel.tsx`) : les
+échanges entre une fenêtre Claude Code et ses sous-agents — consigne donnée (outil
+`Task`/`Agent`), appels d'outils et de skills du sous-agent, compte rendu rendu à la
+fenêtre. Pas les échanges avec Ultron. Lu dans le flux de `claude`
+(`parent_tool_use_id` ; le compte rendu vient de l'évènement `task_notification`,
+champ `handback_report`, sinon du résultat de l'outil), écrit dans
+`~/.openjarvis/journal/agent_chat.jsonl` (90 jours), route
+`GET /v1/journal/agent-chat`. Vérifié avec un vrai `claude` et le sous-agent Explore.
 
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
