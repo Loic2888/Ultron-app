@@ -137,13 +137,17 @@ class TestManage:
 
 class TestTemplates:
     def test_every_template_is_valid_and_safe(self, home):
-        assert [t["id"] for t in sa.TEMPLATES] == ["jason-bourne", "cybersecurity"]
+        assert [t["id"] for t in sa.TEMPLATES] == [
+            "jason-bourne",
+            "gandalf",
+            "cybersecurity",
+        ]
         for t in sa.TEMPLATES:
             sa.validate(t, t["name"])
-        prompt = sa.TEMPLATES[1]["prompt"]
+        prompt = sa.TEMPLATES[2]["prompt"]
         assert "Never work on main" in prompt and "Never push" in prompt
         assert "secure-me" in prompt and "Never print" in prompt
-        assert "Skill" in sa.TEMPLATES[1]["tools"]
+        assert "Skill" in sa.TEMPLATES[2]["tools"]
 
 
 class TestJasonBourne:
@@ -187,3 +191,63 @@ class TestJasonBourne:
         (folder / "notes.md").write_text("mine")
         sa.update("jason-bourne", sa.TEMPLATES[0])
         assert (folder / "notes.md").read_text() == "mine"
+
+
+class TestGandalf:
+    @pytest.fixture()
+    def pr(self):
+        return next(t for t in sa.TEMPLATES if t["id"] == "gandalf")
+
+    def test_has_every_tool_and_both_jobs(self, pr):
+        assert pr["tools"] == []
+        for word in (
+            "JOB A",
+            "JOB B",
+            "Closes #",
+            "Ready to merge",
+            "Changes requested",
+        ):
+            assert word in pr["prompt"]
+
+    def test_never_merges_and_approves_only_when_ready_and_never_pushes_to_main(
+        self, pr
+    ):
+        prompt = pr["prompt"]
+        assert "NEVER merge a PR and never close it" in prompt
+        assert "only in JOB B, only when the verdict is READY" in prompt
+        assert "Never submit `--request-changes`" in prompt
+        assert "fork case: comment only, no approval" in prompt
+        assert "NEVER push to main/master" in prompt
+
+    def test_tests_use_fake_data_only_and_untrusted_code_is_not_run(self, pr):
+        prompt = pr["prompt"]
+        assert "ONLY fake data" in prompt
+        assert "do NOT run its code" in prompt
+
+    def test_creating_it_makes_its_memory_folder(self, home, pr):
+        agent = sa.create("gandalf", pr)
+        folder = repo_memory.agents_memory_root() / "gandalf"
+        assert (folder / "INDEX.md").is_file()
+        assert str(folder) in agent["prompt"] and "{MEMORY_DIR}" not in agent["prompt"]
+
+    def test_tests_the_merge_with_the_latest_main(self, pr):
+        prompt = pr["prompt"]
+        assert "git fetch origin" in prompt
+        assert "git merge --no-commit --no-ff" in prompt
+        assert "pre-existing on main" in prompt
+        assert "never in the owner's checkout" in prompt
+
+    def test_cheap_checks_first_then_one_full_run_on_the_merge(self, pr):
+        prompt = pr["prompt"]
+        assert "0. Triage" in prompt and "1. Worktree and merge" in prompt
+        assert prompt.index("1. Worktree and merge") < prompt.index("2. Criteria check")
+        assert prompt.index("4. Static") < prompt.index("5. Unit tests")
+        assert prompt.index("6. Integration") < prompt.index("7. Complete acceptance")
+        assert "each error message is correct" in prompt
+
+    def test_stop_rules_differ_between_review_and_own_work(self, pr):
+        prompt = pr["prompt"]
+        assert "do NOT stop at the first problem" in prompt
+        assert "put ALL findings in one comment" in prompt
+        assert "stop at the first real blocker" in prompt
+        assert "the merge with main conflicts" in prompt
