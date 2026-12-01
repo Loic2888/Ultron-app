@@ -64,6 +64,45 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
     };
     safeFit();
 
+    // Clipboard: Ctrl+V / Ctrl+Shift+V paste, Ctrl+C copies when text is
+    // selected (otherwise it stays the interrupt key), and a right click copies
+    // the selection or, with none, pastes — like Windows Terminal.
+    const pasteFromClipboard = () => {
+      navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text) term.paste(text);
+        })
+        .catch(() => {
+          // clipboard access refused by the browser: nothing to paste
+        });
+    };
+    const copySelection = () => {
+      const text = term.getSelection();
+      if (text) void navigator.clipboard.writeText(text).catch(() => undefined);
+      return text.length > 0;
+    };
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.altKey) return true;
+      const key = e.key.toLowerCase();
+      if (key === 'v') {
+        e.preventDefault();
+        pasteFromClipboard();
+        return false;
+      }
+      if (key === 'c' && (e.shiftKey || term.hasSelection())) {
+        e.preventDefault();
+        copySelection();
+        return false;
+      }
+      return true;
+    });
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      if (!copySelection()) pasteFromClipboard();
+    };
+    host.addEventListener('contextmenu', onContextMenu);
+
     const data = term.onData((d) => inputRef.current?.(d));
     const size = term.onResize(({ cols, rows }) => resizeRef.current?.(cols, rows));
     const observer = new ResizeObserver(safeFit);
@@ -71,6 +110,7 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
 
     return () => {
       observer.disconnect();
+      host.removeEventListener('contextmenu', onContextMenu);
       data.dispose();
       size.dispose();
       term.dispose();
