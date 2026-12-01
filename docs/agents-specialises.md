@@ -13,7 +13,7 @@ cas : un agent cybersécurité).
 - **Ultron** : l'outil `list_agents` (lecture) donne les noms ; pour s'en servir il
   ouvre une fenêtre Claude Code dans le bon projet et envoie
   « Use the <nom> agent to <tâche> ». Les garde-fous restent ceux de la fenêtre.
-- Page **Agents → Specialists** : créer (vide ou depuis le modèle `cybersecurity`),
+- Page **Agents → Specialists** : créer (vide ou depuis un modèle : `jason-bourne`, `pr-manager`, `cybersecurity`),
   modifier, supprimer, et **Use** (ouvre une fenêtre dans le repo actif et lui
   demande d'appeler l'agent).
 
@@ -25,6 +25,16 @@ cas : un agent cybersécurité).
 - **Supprimer** déplace le fichier vers `~/.jarvis-trash` (récupérable).
 - Le modèle `cybersecurity` travaille sur une branche `security/fix-…`, jamais sur
   main, ne pousse pas, n'affiche jamais un secret, ne supprime rien.
+
+- Le modèle `pr-manager` (dossier mémoire propre) fait deux métiers : **A** issue
+  terminée → vérifie les critères de l'issue, lance tests unitaires, d'intégration
+  (base fictive jetable) et navigateur, puis pousse la branche et ouvre la PR avec
+  les tests réalisés, sinon rend un rapport de ce qui manque ; **B** revue d'une PR
+  → mêmes tests dans un worktree séparé, puis un commentaire « Ready to merge » ou
+  « Changes requested ». Il ne fusionne, n'approuve et ne ferme jamais une PR, ne
+  pousse jamais sur main, n'utilise que des données fictives, et n'exécute pas le
+  code d'une PR venant d'un fork (lecture seule). Push et commentaire passent par
+  Accepter/Refuser.
 
 ## Pour aller plus loin (non fait)
 - Appel d'un agent par une tâche planifiée ou par le téléphone sans fenêtre ouverte.

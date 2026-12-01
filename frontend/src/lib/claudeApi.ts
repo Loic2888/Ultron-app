@@ -105,8 +105,14 @@ export const createSession = (
 
 export const getSession = (id: string) => call<SessionSummary>(`/v1/claude/sessions/${id}`);
 
-export const sendMessage = (id: string, text: string) =>
-  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/message`, { text });
+export interface ImageAttachment {
+  media_type: string;
+  /** Base64 content, without the `data:` prefix. */
+  data: string;
+}
+
+export const sendMessage = (id: string, text: string, images: ImageAttachment[] = []) =>
+  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/message`, { text, images });
 
 export const decide = (id: string, requestId: string, allow: boolean) =>
   post<{ ok: boolean }>(`/v1/claude/sessions/${id}/decision`, { request_id: requestId, allow });

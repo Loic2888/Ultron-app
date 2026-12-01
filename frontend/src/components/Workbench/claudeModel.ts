@@ -20,7 +20,7 @@ export type Block =
     };
 
 export type Item =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; images?: string[] }
   | { kind: 'assistant'; id: string; blocks: Block[]; streaming: boolean }
   | { kind: 'notice'; id: string; level: 'info' | 'error'; text: string };
 
@@ -192,6 +192,13 @@ const notice = (level: 'info' | 'error', text: string): Item => ({
   text,
 });
 
+/** Data URLs of the pictures attached to a message (empty when none). */
+function imageUrls(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const urls = raw.flatMap((i) => (isObj(i) && str(i.data) ? [`data:${str(i.media_type)};base64,${str(i.data)}`] : []));
+  return urls.length ? urls : undefined;
+}
+
 /** Applies one server event. Unknown events are ignored (but advance `lastSeq`). */
 export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   let m: ChatModel = { ...model, lastSeq: Math.max(model.lastSeq, event.seq) };
@@ -200,7 +207,11 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   if (type === 'jarvis') {
     switch (str(event.kind)) {
       case 'user_message':
-        return { ...m, busy: true, items: [...m.items, { kind: 'user', id: `u${event.seq}`, text: str(event.text) }] };
+        return {
+          ...m,
+          busy: true,
+          items: [...m.items, { kind: 'user', id: `u${event.seq}`, text: str(event.text), images: imageUrls(event.images) }],
+        };
       case 'approval': {
         const approval: PendingApproval = {
           request_id: str(event.request_id),
