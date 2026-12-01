@@ -146,7 +146,7 @@ describe('using a chat', () => {
 
   it('sends a message', async () => {
     await useClaude.getState().send('k1', 'hi');
-    expect(m.sendMessage).toHaveBeenCalledWith('s1', 'hi');
+    expect(m.sendMessage).toHaveBeenCalledWith('s1', 'hi', undefined);
     expect(useClaude.getState().chats.k1.sending).toBe(false);
   });
 

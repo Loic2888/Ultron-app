@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Loader2, Send, Square, TerminalSquare, X } from 'lucide-react';
 
-import type { ChatKind, PendingApproval } from '../../lib/claudeApi';
+import type { ChatKind, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
 import { jarvisAsk, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { rememberFor, withRemembered } from './customRules';
@@ -38,6 +38,7 @@ export default function ClaudeChat({
   const [draft, setDraft] = useState('');
   const scroller = useRef<HTMLDivElement | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const [images, setImages] = useState<ImageAttachment[]>([]);
   const stick = useRef(true);
 
   useEffect(() => {
@@ -61,17 +62,37 @@ export default function ClaudeChat({
 
   const ready = chat.status === 'ready';
   const busy = model.busy;
-  const canSend = ready && !busy && !chat.sending && draft.trim().length > 0;
+  const canSend = ready && !busy && !chat.sending && (draft.trim().length > 0 || images.length > 0);
 
   const submit = async () => {
     const text = draft.trim();
-    if (!text || !canSend) return;
+    if (!canSend) return;
+    const pics = images;
     stick.current = true;
     setDraft('');
+    setImages([]);
     try {
-      await send(chatKey, text);
+      await send(chatKey, text, pics);
     } catch {
-      setDraft(text); // give the text back so nothing is lost
+      setDraft(text); // give the text and pictures back so nothing is lost
+      setImages(pics);
+    }
+  };
+
+  /** Ctrl+V of a screenshot / image: attach it instead of pasting nothing. */
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files).filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files.slice(0, Math.max(0, 5 - images.length))) {
+      if (f.size > 5 * 1024 * 1024) continue; // the server refuses bigger pictures
+      const reader = new FileReader();
+      reader.onload = () => {
+        const url = String(reader.result);
+        const data = url.slice(url.indexOf(',') + 1);
+        setImages((cur) => (cur.length < 5 ? [...cur, { media_type: f.type, data }] : cur));
+      };
+      reader.readAsDataURL(f);
     }
   };
 
@@ -169,6 +190,28 @@ export default function ClaudeChat({
           void submit();
         }}
       >
+        {images.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {images.map((img, i) => (
+              <div key={i} className="relative">
+                <img
+                  src={`data:${img.media_type};base64,${img.data}`}
+                  alt={`Attachment ${i + 1}`}
+                  className="h-16 rounded-md"
+                  style={{ border: '1px solid #000' }}
+                />
+                <button
+                  type="button"
+                  className="metal-btn absolute -right-1 -top-1 !p-0.5"
+                  aria-label="Remove image"
+                  onClick={() => setImages((cur) => cur.filter((_, j) => j !== i))}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <textarea
           ref={input}
           className="metal-well w-full resize-none rounded-md px-3 py-2 text-sm"
@@ -179,6 +222,7 @@ export default function ClaudeChat({
           value={draft}
           disabled={!ready}
           onChange={(e) => setDraft(e.target.value)}
+          onPaste={onPaste}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -233,6 +277,9 @@ const ItemView = memo(function ItemView({ item }: { item: Item }) {
             color: 'var(--color-text)',
           }}
         >
+          {item.images?.map((src, i) => (
+            <img key={i} src={src} alt="Attached" className="mb-2 max-h-60 rounded-md" />
+          ))}
           {item.text}
         </div>
       </div>

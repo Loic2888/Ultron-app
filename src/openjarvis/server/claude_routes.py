@@ -60,6 +60,9 @@ from openjarvis.server.workspace_routes import guard, resolve_inside_home
 
 MAX_SESSIONS = 6
 MAX_PROMPT_CHARS = 100_000
+MAX_IMAGES = 5
+MAX_IMAGE_B64 = 7_000_000  # ~5 MB of image once base64-encoded
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_EVENTS = 20_000
 IDLE_STOP_SECONDS = 600.0
 KEEPALIVE_SECONDS = 15.0
@@ -641,7 +644,10 @@ class Session:
     def touch(self) -> None:
         self.last_activity = time.monotonic()
 
-    async def send(self, text: str) -> None:
+    async def send(
+        self, text: str, images: Optional[list[dict[str, str]]] = None
+    ) -> None:
+        images = images or []
         if self.closed:
             raise HTTPException(status_code=409, detail="The session is closed")
         if self.busy:
@@ -649,7 +655,14 @@ class Session:
         await self.ensure_process()
         self.busy = True
         self.touch()
-        await self.emit({"type": "jarvis", "kind": "user_message", "text": text})
+        await self.emit(
+            {
+                "type": "jarvis",
+                "kind": "user_message",
+                "text": text,
+                "images": images,
+            }
+        )
         self.turn = {"prompt": text, "started": time.time(), "files": [], "tools": {}}
         journal.log(
             "claude",
@@ -657,8 +670,23 @@ class Session:
             repo=self.cwd,
         )
         try:
+            content: Any = text
+            if images:
+                content = [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": i["media_type"],
+                            "data": i["data"],
+                        },
+                    }
+                    for i in images
+                ]
+                if text:
+                    content.append({"type": "text", "text": text})
             await self._write(
-                {"type": "user", "message": {"role": "user", "content": text}}
+                {"type": "user", "message": {"role": "user", "content": content}}
             )
         except Exception:
             self.busy = False
@@ -890,8 +918,14 @@ class CreateBody(BaseModel):
     rules: Optional[dict[str, Any]] = None
 
 
+class ImageBody(BaseModel):
+    media_type: str
+    data: str
+
+
 class MessageBody(BaseModel):
-    text: str
+    text: str = ""
+    images: list[ImageBody] = []
 
 
 class DecideBody(BaseModel):
@@ -1014,11 +1048,18 @@ def create_claude_router() -> APIRouter:
         guard(request)
         session = _get(request, sid)
         text = body.text.strip()
-        if not text:
+        if not text and not body.images:
             raise HTTPException(status_code=400, detail="Empty message")
         if len(text) > MAX_PROMPT_CHARS:
             raise HTTPException(status_code=413, detail="Message too long")
-        await session.send(text)
+        if len(body.images) > MAX_IMAGES:
+            raise HTTPException(status_code=413, detail="Too many images")
+        for img in body.images:
+            if img.media_type not in IMAGE_TYPES:
+                raise HTTPException(status_code=400, detail="Unsupported image type")
+            if len(img.data) > MAX_IMAGE_B64:
+                raise HTTPException(status_code=413, detail="Image too large")
+        await session.send(text, [i.model_dump() for i in body.images])
         return {"ok": True}
 
     @router.post("/v1/claude/sessions/{sid}/decision")
