@@ -137,17 +137,13 @@ class TestManage:
 
 class TestTemplates:
     def test_every_template_is_valid_and_safe(self, home):
-        assert [t["id"] for t in sa.TEMPLATES] == [
-            "jason-bourne",
-            "pr-manager",
-            "cybersecurity",
-        ]
+        assert [t["id"] for t in sa.TEMPLATES] == ["jason-bourne", "cybersecurity"]
         for t in sa.TEMPLATES:
             sa.validate(t, t["name"])
-        prompt = sa.TEMPLATES[2]["prompt"]
+        prompt = sa.TEMPLATES[1]["prompt"]
         assert "Never work on main" in prompt and "Never push" in prompt
         assert "secure-me" in prompt and "Never print" in prompt
-        assert "Skill" in sa.TEMPLATES[2]["tools"]
+        assert "Skill" in sa.TEMPLATES[1]["tools"]
 
 
 class TestJasonBourne:
@@ -191,36 +187,3 @@ class TestJasonBourne:
         (folder / "notes.md").write_text("mine")
         sa.update("jason-bourne", sa.TEMPLATES[0])
         assert (folder / "notes.md").read_text() == "mine"
-
-
-class TestPrManager:
-    @pytest.fixture()
-    def pr(self):
-        return next(t for t in sa.TEMPLATES if t["id"] == "pr-manager")
-
-    def test_has_every_tool_and_both_jobs(self, pr):
-        assert pr["tools"] == []
-        for word in (
-            "JOB A",
-            "JOB B",
-            "Closes #",
-            "Ready to merge",
-            "Changes requested",
-        ):
-            assert word in pr["prompt"]
-
-    def test_never_merges_approves_or_pushes_to_main(self, pr):
-        prompt = pr["prompt"]
-        assert "NEVER merge a PR" in prompt and "--approve" in prompt
-        assert "NEVER push to main/master" in prompt
-
-    def test_tests_use_fake_data_only_and_untrusted_code_is_not_run(self, pr):
-        prompt = pr["prompt"]
-        assert "ONLY fake data" in prompt
-        assert "do NOT run its code" in prompt
-
-    def test_creating_it_makes_its_memory_folder(self, home, pr):
-        agent = sa.create("pr-manager", pr)
-        folder = repo_memory.agents_memory_root() / "pr-manager"
-        assert (folder / "INDEX.md").is_file()
-        assert str(folder) in agent["prompt"] and "{MEMORY_DIR}" not in agent["prompt"]

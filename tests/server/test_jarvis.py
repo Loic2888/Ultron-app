@@ -898,8 +898,7 @@ class TestSpecialistRoutesAndTool:
         assert a.call("POST", "/v1/specialists", json=self.BODY).status_code == 409
         got = a.call("GET", "/v1/specialists").json()
         assert [x["name"] for x in got["agents"]] == ["security"]
-        assert "cybersecurity" in [t["id"] for t in got["templates"]]
-        assert "Skill" in got["tools"]
+        assert got["templates"][1]["id"] == "cybersecurity" and "Skill" in got["tools"]
         up = a.call(
             "PUT", "/v1/specialists/security", json={**self.BODY, "prompt": "Changed"}
         )
