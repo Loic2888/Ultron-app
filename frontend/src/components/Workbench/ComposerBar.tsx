@@ -2,7 +2,7 @@ import { Bot, ChevronDown, Clock, Plus, Settings2, Shield, Slash } from 'lucide-
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { Effort, PermissionMode } from '../../lib/claudeApi';
-import { type ChatModel, elapsedLabel, prettyModel, runningAgents } from './claudeModel';
+import { type AgentRun, type ChatModel, agentRuns, elapsedLabel, prettyModel, runningAgents } from './claudeModel';
 import { activeRuleCount } from './customRules';
 import RulesDialog from './RulesDialog';
 import { useClaude } from './claudeStore';
@@ -38,6 +38,7 @@ const EFFORTS: { value: Effort | null; label: string }[] = [
 ];
 
 const QUICK_ACTIONS: { command: string; label: string; hint: string }[] = [
+  { command: '/clear', label: 'Clear the conversation', hint: 'Start a fresh conversation.' },
   { command: '/compact', label: 'Compact the conversation', hint: 'Summarise it to free context.' },
   { command: '/context', label: 'Show context usage', hint: 'How full the context is.' },
   { command: '/usage', label: 'Show plan usage', hint: 'Your subscription limits.' },
@@ -139,6 +140,48 @@ const Heading = ({ children }: { children: ReactNode }) => (
     {children}
   </div>
 );
+
+const AGENT_COLORS = { running: '#22c55e', done: '#6b7280', error: '#ef4444' } as const;
+
+/** Diagram: this window in the centre, one node per sub-agent call around it. */
+function AgentDiagram({ runs, busy }: { runs: AgentRun[]; busy: boolean }) {
+  const shown = runs.slice(-8);
+  const rowH = 34;
+  const h = Math.max(70, shown.length * rowH + 12);
+  const midY = h / 2;
+  return (
+    <svg width={300} height={h} role="img" aria-label="Sub-agents diagram" className="mx-1 my-1">
+      <rect x={4} y={midY - 18} width={78} height={36} rx={6} fill="#0a0c0e" stroke={busy ? '#22c55e' : '#6b7280'} strokeWidth={1.5} />
+      <text x={43} y={midY + 4} textAnchor="middle" fontSize={11} fill="#d4d4d4">
+        This window
+      </text>
+      {shown.length === 0 && (
+        <text x={96} y={midY + 4} fontSize={11} fill="#6b7280">
+          no sub-agent yet
+        </text>
+      )}
+      {shown.map((r, i) => {
+        const y = 6 + i * rowH + rowH / 2;
+        const color = AGENT_COLORS[r.status];
+        return (
+          <g key={r.id}>
+            <path d={`M82 ${midY} C 110 ${midY}, 100 ${y}, 128 ${y}`} fill="none" stroke={color} strokeWidth={1.5} />
+            <rect x={128} y={y - 13} width={168} height={26} rx={5} fill="#0a0c0e" stroke={color} strokeWidth={1.5} />
+            <circle cx={138} cy={y} r={3.5} fill={color}>
+              {r.status === 'running' && <animate attributeName="opacity" values="1;0.3;1" dur="1.2s" repeatCount="indefinite" />}
+            </circle>
+            <text x={148} y={y - 1} fontSize={10.5} fill="#e5e5e5">
+              {r.type.slice(0, 24)}
+            </text>
+            <text x={148} y={y + 9} fontSize={8.5} fill="#8a8a8a">
+              {(r.description || r.status).slice(0, 30)}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
 
 /** Slash commands announced by Claude Code, with a filter. */
 function CommandList({ commands, onPick }: { commands: string[]; onPick: (c: string) => void }) {
@@ -268,40 +311,39 @@ export default function ComposerBar({
         </span>
       )}
 
-      {model.agentTypes.length > 0 && (
-        <Menu
-          title="Sub-agents"
-          label={
-            <>
-              <span
-                className="inline-block h-1.5 w-1.5 rounded-full"
-                style={{ background: agents > 0 ? '#22c55e' : '#6b7280' }}
-                aria-hidden
-              />
-              <Bot size={12} />
-              {agents > 0 ? `${agents} agent${agents > 1 ? 's' : ''}` : 'agents'}
-            </>
-          }
-          disabled={!ready}
-        >
-          {(close) => (
-            <>
-              <Heading>Ask Claude to use an agent</Heading>
-              {model.agentTypes.map((a) => (
-                <Item
-                  key={a}
-                  onClick={() => {
-                    close();
-                    onInsert(`Use the ${a} agent to `);
-                  }}
-                >
-                  {a}
-                </Item>
-              ))}
-            </>
-          )}
-        </Menu>
-      )}
+      <Menu
+        title="Sub-agents"
+        label={
+          <>
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{ background: agents > 0 ? '#22c55e' : '#6b7280' }}
+              aria-hidden
+            />
+            <Bot size={12} />
+            {agents > 0 ? `${agents} agent${agents > 1 ? 's' : ''}` : 'agents'}
+          </>
+        }
+      >
+        {(close) => (
+          <>
+            <Heading>{agents > 0 ? `${agents} working now` : 'Sub-agents'}</Heading>
+            <AgentDiagram runs={agentRuns(model)} busy={model.busy} />
+            {model.agentTypes.length > 0 && <Heading>Ask Claude to use an agent</Heading>}
+            {model.agentTypes.map((a) => (
+              <Item
+                key={a}
+                onClick={() => {
+                  close();
+                  onInsert(`Use the ${a} agent to `);
+                }}
+              >
+                {a}
+              </Item>
+            ))}
+          </>
+        )}
+      </Menu>
 
       <Menu
         title="Model and effort"
