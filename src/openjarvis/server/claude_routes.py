@@ -32,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import sys
@@ -97,6 +98,30 @@ def find_claude() -> Optional[str]:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def pr_gate_settings() -> dict[str, Any]:
+    """Settings that add the PreToolUse hook refusing `gh pr create` outside gandalf."""
+    script = Path(__file__).resolve().parent / "hooks" / "gandalf_pr_gate.py"
+    return {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": " ".join(
+                                shlex.quote(part)
+                                for part in (sys.executable, str(script))
+                            ),
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
 
 
 def claude_env(environ: dict[str, str] | os._Environ[str]) -> dict[str, str]:
@@ -371,6 +396,9 @@ class Session:
                 "--append-system-prompt",
                 jarvis_policy.PROMPT,
             ]
+        if self.kind == "code":
+            # Rule imposed in code: only the gandalf agent opens pull requests.
+            cmd += ["--settings", json.dumps(pr_gate_settings())]
         if self.kind == "code" and self.memory_dir is not None:
             cmd += [
                 "--append-system-prompt",
