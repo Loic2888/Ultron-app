@@ -1,37 +1,93 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, File, Folder, RefreshCw } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
+import { ChevronDown, ChevronRight, ClipboardPaste, Copy, File, FilePlus, Folder, FolderPlus, Link, RefreshCw } from 'lucide-react';
 
-import { WorkspaceError, listTree, type TreeEntry } from '../../lib/workspaceApi';
+import {
+  baseName,
+  emitTreeChange,
+  getTreeClip,
+  grabDropped,
+  importItems,
+  nameProblem,
+  onTreeChange,
+  parentOf,
+  readGrabbed,
+  relativeTo,
+  setTreeClip,
+  type ImportItem,
+} from '../../lib/fileActions';
+import { WorkspaceError, copyEntry, createEntry, listTree, type TreeEntry } from '../../lib/workspaceApi';
 import { useWorkspace } from './workspaceStore';
 
 const MUTED = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'target', 'dist']);
+const POLL_MS = 3000;
 
-interface NodeProps {
-  repo: string;
+type Kind = 'dir' | 'file';
+interface Target {
   path: string;
-  depth: number;
-  activeFile: string | undefined;
+  type: Kind | 'root';
 }
 
-/** Content of one folder, loaded when it is first shown. */
-function Children({ repo, path, depth, activeFile }: NodeProps) {
+interface TreeCtx {
+  repo: string;
+  activeFile: string | undefined;
+  selected: string | null;
+  open: ReadonlySet<string>;
+  toggle: (path: string) => void;
+  select: (path: string, type: Kind) => void;
+  openMenu: (e: ReactMouseEvent, target: Target) => void;
+  dragOver: (e: ReactDragEvent, dest: string) => void;
+  drop: (e: ReactDragEvent, dest: string) => void;
+}
+
+const Ctx = createContext<TreeCtx | null>(null);
+const useTree = (): TreeCtx => {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error('FileTree context missing');
+  return ctx;
+};
+
+const hasFiles = (e: ReactDragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+/** Content of one folder: loaded when first shown, then reloaded on every change. */
+function Children({ path, depth }: { path: string; depth: number }) {
   const [entries, setEntries] = useState<TreeEntry[] | null>(null);
   const [error, setError] = useState('');
   const [truncated, setTruncated] = useState(false);
+  const signature = useRef('');
 
   useEffect(() => {
     let cancelled = false;
-    listTree(path)
-      .then((res) => {
-        if (cancelled) return;
-        setEntries(res.entries);
-        setTruncated(res.truncated);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof WorkspaceError ? err.message : 'Could not read this folder.');
-      });
+    const load = () => {
+      listTree(path)
+        .then((res) => {
+          if (cancelled) return;
+          const sig = JSON.stringify([res.entries, res.truncated]);
+          if (sig === signature.current) return; // nothing changed: no re-render
+          signature.current = sig;
+          setEntries(res.entries);
+          setTruncated(res.truncated);
+          setError('');
+        })
+        .catch((err) => {
+          if (cancelled || signature.current) return; // keep showing what we had
+          setError(err instanceof WorkspaceError ? err.message : 'Could not read this folder.');
+        });
+    };
+    load();
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, POLL_MS);
+    const unsubscribe = onTreeChange(load);
+    const onVisible = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      clearInterval(timer);
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [path]);
 
@@ -53,7 +109,7 @@ function Children({ repo, path, depth, activeFile }: NodeProps) {
   return (
     <>
       {entries.map((e) => (
-        <Node key={e.name} repo={repo} entry={e} parent={path} depth={depth} activeFile={activeFile} />
+        <Node key={e.name} entry={e} parent={path} depth={depth} />
       ))}
       {entries.length === 0 && (
         <div className="py-1 text-[11px]" style={{ ...pad, color: 'var(--color-text-tertiary)' }}>
@@ -69,39 +125,39 @@ function Children({ repo, path, depth, activeFile }: NodeProps) {
   );
 }
 
-function Node({
-  repo,
-  entry,
-  parent,
-  depth,
-  activeFile,
-}: {
-  repo: string;
-  entry: TreeEntry;
-  parent: string;
-  depth: number;
-  activeFile: string | undefined;
-}) {
-  const [open, setOpen] = useState(false);
+function Node({ entry, parent, depth }: { entry: TreeEntry; parent: string; depth: number }) {
+  const { repo, activeFile, selected, open, toggle, select, openMenu, dragOver, drop } = useTree();
   const full = `${parent.replace(/\/$/, '')}/${entry.name}`;
   const muted = MUTED.has(entry.name);
-  const rowStyle = { paddingLeft: 8 + depth * 12, opacity: muted ? 0.55 : 1 };
+  const isSelected = selected === full;
+  const rowStyle = {
+    paddingLeft: 8 + depth * 12,
+    opacity: muted ? 0.55 : 1,
+    background: isSelected ? 'rgba(255, 255, 255, 0.09)' : undefined,
+  };
 
   if (entry.type === 'dir') {
+    const isOpen = open.has(full);
     return (
       <>
         <button
           type="button"
           className="flex w-full items-center gap-1.5 py-0.5 pr-2 text-left text-xs hover:bg-white/5"
           style={{ ...rowStyle, color: 'var(--color-text)' }}
-          aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
+          aria-expanded={isOpen}
+          onClick={() => {
+            select(full, 'dir');
+            toggle(full);
+          }}
+          onContextMenu={(e) => openMenu(e, { path: full, type: 'dir' })}
+          onDragOver={(e) => dragOver(e, full)}
+          onDrop={(e) => drop(e, full)}
         >
-          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           <Folder size={13} style={{ color: 'var(--color-text-tertiary)' }} />
           <span className="truncate">{entry.name}</span>
         </button>
-        {open && <Children repo={repo} path={full} depth={depth + 1} activeFile={activeFile} />}
+        {isOpen && <Children path={full} depth={depth + 1} />}
       </>
     );
   }
@@ -115,10 +171,16 @@ function Node({
         ...rowStyle,
         paddingLeft: rowStyle.paddingLeft + 14,
         color: isActive ? 'var(--color-accent)' : 'var(--color-text-secondary)',
-        background: isActive ? 'rgba(239, 68, 68, 0.08)' : undefined,
+        background: isSelected ? rowStyle.background : isActive ? 'rgba(239, 68, 68, 0.08)' : undefined,
       }}
       aria-current={isActive ? 'true' : undefined}
-      onClick={() => useWorkspace.getState().openFile(repo, full)}
+      onClick={() => {
+        select(full, 'file');
+        useWorkspace.getState().openFile(repo, full);
+      }}
+      onContextMenu={(e) => openMenu(e, { path: full, type: 'file' })}
+      onDragOver={(e) => dragOver(e, parent)}
+      onDrop={(e) => drop(e, parent)}
       title={full}
     >
       <File size={12} className="shrink-0" />
@@ -127,34 +189,368 @@ function Node({
   );
 }
 
+// ---- menu and name dialog -------------------------------------------------------
+
+interface MenuItem {
+  label: string;
+  icon: React.ReactNode;
+  disabled?: boolean;
+  run: () => void;
+}
+
+function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: (MenuItem | 'sep')[]; onClose: () => void }) {
+  useEffect(() => {
+    const close = () => onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('click', close);
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', key);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [onClose]);
+  const left = Math.min(x, window.innerWidth - 220);
+  const top = Math.min(y, window.innerHeight - items.length * 28 - 16);
+  return (
+    <div
+      role="menu"
+      className="metal-panel fixed z-50 py-1 text-xs"
+      style={{ left, top, minWidth: 200, boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {items.map((it, i) =>
+        it === 'sep' ? (
+          <div key={`s${i}`} className="my-1" style={{ borderTop: '1px solid var(--color-border)' }} />
+        ) : (
+          <button
+            key={it.label}
+            type="button"
+            role="menuitem"
+            disabled={it.disabled}
+            className="flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-white/10 disabled:opacity-40 disabled:hover:bg-transparent"
+            style={{ color: 'var(--color-text)' }}
+            onClick={() => {
+              onClose();
+              it.run();
+            }}
+          >
+            {it.icon}
+            {it.label}
+          </button>
+        ),
+      )}
+    </div>
+  );
+}
+
+function NameDialog({
+  kind,
+  where,
+  onCancel,
+  onSubmit,
+}: {
+  kind: Kind;
+  where: string;
+  onCancel: () => void;
+  onSubmit: (name: string) => Promise<string>;
+}) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const problem = nameProblem(name);
+    if (problem) return setError(problem);
+    setBusy(true);
+    const failure = await onSubmit(name.trim());
+    setBusy(false);
+    if (failure) setError(failure);
+  };
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Escape') onCancel();
+    if (e.key === 'Enter') void submit();
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }} onMouseDown={onCancel}>
+      <div
+        role="dialog"
+        aria-label={kind === 'dir' ? 'New folder' : 'New file'}
+        className="metal-panel flex w-80 flex-col gap-2 p-4"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>
+          {kind === 'dir' ? 'New folder' : 'New file'}
+        </div>
+        <div className="truncate text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+          in {where}
+        </div>
+        <input
+          autoFocus
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setError('');
+          }}
+          onKeyDown={onKey}
+          placeholder={kind === 'dir' ? 'folder-name' : 'file-name.ext'}
+          className="rounded px-2 py-1 text-sm"
+          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+        />
+        {error && (
+          <div role="alert" className="text-[11px]" style={{ color: 'var(--color-error)' }}>
+            {error}
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="metal-btn text-xs" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="metal-btn text-xs" disabled={busy} onClick={() => void submit()}>
+            Create
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Folder tree of one repo. Stays mounted while hidden so it keeps its open folders. */
 export function FileTree({ repo, name }: { repo: string; name: string }) {
-  const [version, setVersion] = useState(0);
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [sel, setSel] = useState<{ path: string; type: Kind } | null>(null);
+  const selected = sel?.path ?? null;
+  const [menu, setMenu] = useState<{ x: number; y: number; target: Target } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: Kind; parent: string } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [dropDest, setDropDest] = useState<string | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const activeFile = useWorkspace((s) => {
     const session = s.sessions[repo];
     const tab = session?.tabs.find((t) => t.id === session.activeTab);
     return tab?.kind === 'editor' ? tab.path : undefined;
   });
-  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+
+  const say = useCallback((text: string, error = false) => {
+    setNotice({ text, error });
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(null), error ? 8000 : 4000);
+  }, []);
+  useEffect(() => () => clearTimeout(noticeTimer.current), []);
+
+  const expand = useCallback((path: string) => {
+    setOpen((cur) => (path === repo || cur.has(path) ? cur : new Set(cur).add(path)));
+  }, [repo]);
+  const toggle = useCallback((path: string) => {
+    setOpen((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  }, []);
+
+  const failure = (err: unknown) => (err instanceof WorkspaceError ? err.message : 'The action failed.');
+
+  const pasteInto = useCallback(
+    async (dest: string) => {
+      const clip = getTreeClip();
+      if (!clip) return say('Nothing to paste: copy a file or folder first.', true);
+      try {
+        const res = await copyEntry(clip.path, dest);
+        expand(dest);
+        emitTreeChange();
+        say(`Pasted ${baseName(res.path)}`);
+      } catch (err) {
+        say(failure(err), true);
+      }
+    },
+    [expand, say],
+  );
+
+  const importInto = useCallback(
+    async (dest: string, read: () => Promise<ImportItem[]>) => {
+      try {
+        const items = await read();
+        if (items.length === 0) return;
+        say(`Adding ${items.length} item${items.length > 1 ? 's' : ''}…`);
+        const res = await importItems(dest, items);
+        expand(dest);
+        if (res.skipped.length) say(`${res.done} added. Not added: ${res.skipped.slice(0, 3).join('; ')}`, true);
+        else say(`${res.done} item${res.done > 1 ? 's' : ''} added`);
+      } catch (err) {
+        say(failure(err), true);
+      }
+    },
+    [expand, say],
+  );
+
+  const ctx: TreeCtx = {
+    repo,
+    activeFile,
+    selected,
+    open,
+    toggle,
+    select: (path, type) => setSel({ path, type }),
+    openMenu: (e, target) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (target.type !== 'root') setSel({ path: target.path, type: target.type });
+      setMenu({ x: e.clientX, y: e.clientY, target });
+    },
+    dragOver: (e, dest) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      if (dropDest !== dest) setDropDest(dest);
+    },
+    drop: (e, dest) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropDest(null);
+      const grabbed = grabDropped(e.dataTransfer); // must happen before any await
+      void importInto(dest, () => readGrabbed(grabbed));
+    },
+  };
+
+  /** Folder that "new" and "paste" act on for a target. */
+  const folderOf = (t: Target): string => (t.type === 'dir' || t.type === 'root' ? t.path : parentOf(t.path));
+
+  const menuItems = (t: Target): (MenuItem | 'sep')[] => {
+    const dest = folderOf(t);
+    const items: (MenuItem | 'sep')[] = [];
+    if (t.type === 'file') {
+      items.push({ label: 'Open', icon: <File size={12} />, run: () => useWorkspace.getState().openFile(repo, t.path) }, 'sep');
+    }
+    items.push(
+      { label: 'New file…', icon: <FilePlus size={12} />, run: () => setDialog({ kind: 'file', parent: dest }) },
+      { label: 'New folder…', icon: <FolderPlus size={12} />, run: () => setDialog({ kind: 'dir', parent: dest }) },
+      'sep',
+    );
+    if (t.type !== 'root') {
+      items.push({
+        label: 'Copy',
+        icon: <Copy size={12} />,
+        run: () => {
+          setTreeClip({ path: t.path, type: t.type as Kind });
+          say(`Copied ${baseName(t.path)}`);
+        },
+      });
+    }
+    items.push({
+      label: getTreeClip() ? `Paste “${baseName(getTreeClip()!.path)}”` : 'Paste',
+      icon: <ClipboardPaste size={12} />,
+      disabled: !getTreeClip(),
+      run: () => void pasteInto(dest),
+    });
+    if (t.type !== 'root') {
+      items.push(
+        'sep',
+        {
+          label: 'Copy path',
+          icon: <Link size={12} />,
+          run: () => void navigator.clipboard?.writeText(t.path).then(() => say('Path copied'), () => say('Could not copy the path.', true)),
+        },
+        {
+          label: 'Copy relative path',
+          icon: <Link size={12} />,
+          run: () => void navigator.clipboard?.writeText(relativeTo(repo, t.path)).then(() => say('Path copied'), () => say('Could not copy the path.', true)),
+        },
+      );
+    }
+    items.push('sep', { label: 'Refresh', icon: <RefreshCw size={12} />, run: () => emitTreeChange() });
+    return items;
+  };
+
+  const pasteTarget = (): string => {
+    if (!sel) return repo;
+    return sel.type === 'dir' ? sel.path : parentOf(sel.path);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && sel) {
+      setTreeClip({ path: sel.path, type: sel.type });
+      say(`Copied ${baseName(sel.path)}`);
+    }
+  };
+
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData?.files ?? []);
+    e.preventDefault();
+    if (files.length) {
+      void importInto(pasteTarget(), async () => files.map((file) => ({ rel: file.name, file })));
+    } else {
+      void pasteInto(pasteTarget());
+    }
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1 px-2 py-1 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-        <span className="metal-title truncate">{name}</span>
-        <button
-          type="button"
-          className="metal-btn ml-auto"
-          style={{ padding: '0.1rem 0.3rem' }}
-          aria-label="Refresh the file tree"
-          title="Refresh"
-          onClick={refresh}
+    <Ctx.Provider value={ctx}>
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex items-center gap-1 px-2 py-1 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+          <span className="metal-title truncate">{name}</span>
+          <button
+            type="button"
+            className="metal-btn ml-auto"
+            style={{ padding: '0.1rem 0.3rem' }}
+            aria-label="Refresh the file tree"
+            title="Refresh"
+            onClick={() => emitTreeChange()}
+          >
+            <RefreshCw size={11} />
+          </button>
+        </div>
+        {(notice || dropDest) && (
+          <div
+            role={notice?.error ? 'alert' : 'status'}
+            className="px-2 pb-1 text-[11px] break-words"
+            style={{ color: notice?.error ? 'var(--color-error)' : 'var(--color-text-secondary)' }}
+          >
+            {dropDest ? `Drop to add into ${relativeTo(repo, dropDest) || name}` : notice?.text}
+          </div>
+        )}
+        <nav
+          className="flex-1 min-h-0 overflow-y-auto pb-2 outline-none"
+          aria-label={`Files of ${name}`}
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          onContextMenu={(e) => ctx.openMenu(e, { path: repo, type: 'root' })}
+          onClick={(e) => e.target === e.currentTarget && setSel(null)}
+          onDragOver={(e) => ctx.dragOver(e, repo)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropDest(null);
+          }}
+          onDrop={(e) => ctx.drop(e, repo)}
         >
-          <RefreshCw size={11} />
-        </button>
+          <Children path={repo} depth={0} />
+        </nav>
       </div>
-      <nav className="flex-1 min-h-0 overflow-y-auto pb-2" aria-label={`Files of ${name}`}>
-        <Children key={version} repo={repo} path={repo} depth={0} activeFile={activeFile} />
-      </nav>
-    </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.target)} onClose={() => setMenu(null)} />}
+      {dialog && (
+        <NameDialog
+          kind={dialog.kind}
+          where={relativeTo(repo, dialog.parent) || name}
+          onCancel={() => setDialog(null)}
+          onSubmit={async (value) => {
+            try {
+              const res = await createEntry(dialog.parent, value, dialog.kind);
+              expand(dialog.parent);
+              setSel({ path: res.path, type: dialog.kind });
+              setDialog(null);
+              emitTreeChange();
+              if (dialog.kind === 'file') useWorkspace.getState().openFile(repo, res.path);
+              return '';
+            } catch (err) {
+              return failure(err);
+            }
+          }}
+        />
+      )}
+    </Ctx.Provider>
   );
 }
