@@ -280,6 +280,14 @@ champ `handback_report`, sinon du résultat de l'outil), écrit dans
 `~/.openjarvis/journal/agent_chat.jsonl` (90 jours), route
 `GET /v1/journal/agent-chat`. Vérifié avec un vrai `claude` et le sous-agent Explore.
 
+**Hook Gandalf** (`server/hooks/gandalf_pr_gate.py`, `pr_gate_settings()` dans
+`claude_routes.py`) : chaque fenêtre Claude Code de l'app est lancée avec
+`--settings` contenant un hook `PreToolUse` sur Bash qui **refuse `gh pr create`**
+sauf si l'appel vient du sous-agent `gandalf` (champ `agent_type` de l'évènement,
+vérifié avec un vrai `claude`). La fenêtre doit donc déléguer à Gandalf. Ne
+couvre pas les `claude` lancés à la main dans un terminal, ni l'outil
+`github_create_pr` de Jarvis (déjà soumis à approbation).
+
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
 message envoyé à Claude Code, fin de tâche, approbations, terminaux, fichiers
