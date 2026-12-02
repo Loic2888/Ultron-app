@@ -70,6 +70,8 @@ interface Store {
   open: (key: string, cwd: string, kind?: ChatKind) => Promise<void>;
   reconnect: (key: string) => Promise<void>;
   send: (key: string, text: string, images?: api.ImageAttachment[]) => Promise<void>;
+  /** `/clear`: ends this conversation and starts a fresh one in the same window. */
+  clear: (key: string) => Promise<void>;
   decide: (key: string, requestId: string, allow: boolean) => Promise<boolean>;
   interrupt: (key: string) => Promise<void>;
   changeMode: (key: string, mode: PermissionMode) => Promise<void>;
@@ -278,9 +280,32 @@ export const useClaude = create<Store>((set, get) => {
       }
     },
 
+    clear: async (key) => {
+      const chat = get().chats[key];
+      if (!chat) return;
+      streams.get(key)?.abort();
+      streams.delete(key);
+      const { [key]: _gone, ...rest } = readSaved();
+      void _gone;
+      writeSaved(rest);
+      const old = chat.sessionId;
+      set((s) => ({
+        chats: {
+          ...s.chats,
+          [key]: { ...chat, sessionId: null, model: emptyChat(), status: 'starting', error: '', startedAt: null },
+        },
+      }));
+      if (old) await api.closeSession(old).catch(() => undefined);
+      await get().open(key, chat.cwd, chat.kind);
+    },
+
     send: async (key, text, images) => {
       const chat = get().chats[key];
       if (!chat?.sessionId || chat.sending) return;
+      if (text.trim() === '/clear' && !images?.length) {
+        await get().clear(key);
+        return;
+      }
       patch(key, { sending: true });
       try {
         await api.sendMessage(chat.sessionId, text, images);
