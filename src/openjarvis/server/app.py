@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from openjarvis.server.agent_limits_routes import create_agent_limits_router
 from openjarvis.server.api_routes import include_all_routes
 from openjarvis.server.claude_routes import create_claude_router, install_cleanup
 from openjarvis.server.comparison import comparison_router
@@ -484,6 +485,7 @@ def create_app(
     app.include_router(create_presence_router())
     app.include_router(create_jarvis_router())
     app.include_router(create_specialist_router())
+    app.include_router(create_agent_limits_router())
     app.include_router(create_hub_router())
     include_all_routes(app)
 

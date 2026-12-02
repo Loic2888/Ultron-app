@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { SpecialistsPanel } from '../components/Workbench/SpecialistsPanel';
 import { AgentChatPanel } from '../components/Workbench/AgentChatPanel';
+import { RunningAgentsPanel } from '../components/Workbench/RunningAgentsPanel';
 import { useAppStore } from '../lib/store';
 import {
   fetchManagedAgents,
@@ -3431,7 +3432,7 @@ export function AgentsPage() {
   const [channels, setChannels] = useState<ChannelBinding[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [showWizard, setShowWizard] = useState(false);
-  const [listTab, setListTab] = useState<'specialists' | 'autonomous' | 'chat' | 'messaging'>('specialists');
+  const [listTab, setListTab] = useState<'specialists' | 'running' | 'autonomous' | 'chat' | 'messaging'>('specialists');
   const [detailTab, setDetailTab] = useState<'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs'>('interact');
 
   const refresh = useCallback(async () => {
@@ -3924,6 +3925,7 @@ export function AgentsPage() {
       <div className="mb-6 flex gap-1" role="tablist" aria-label="Agent kinds" style={{ borderBottom: '1px solid var(--color-border)' }}>
         {([
           ['specialists', 'Specialists'],
+          ['running', 'Running'],
           ['autonomous', 'Autonomous agents'],
           ['chat', 'Agent chat'],
           ['messaging', 'Messaging Channels'],
@@ -3947,6 +3949,8 @@ export function AgentsPage() {
       </div>
 
       {listTab === 'specialists' && <SpecialistsPanel />}
+
+      {listTab === 'running' && <RunningAgentsPanel />}
 
       {listTab === 'chat' && <AgentChatPanel />}
 

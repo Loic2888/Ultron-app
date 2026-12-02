@@ -100,26 +100,41 @@ def find_claude() -> Optional[str]:
     return None
 
 
+def _hook_command(name: str) -> str:
+    script = Path(__file__).resolve().parent / "hooks" / name
+    return " ".join(shlex.quote(part) for part in (sys.executable, str(script)))
+
+
 def pr_gate_settings() -> dict[str, Any]:
-    """Settings that add the PreToolUse hook refusing `gh pr create` outside gandalf."""
-    script = Path(__file__).resolve().parent / "hooks" / "gandalf_pr_gate.py"
+    """Settings of the hooks imposed in code on every Claude Code window.
+
+    * PreToolUse on Bash refuses `gh pr create` outside the gandalf agent;
+    * the sub-agent limits (`subagent_limits.py`): a refusal on Task/Agent when
+      too many run, plus start/stop/tool events that keep the shared state.
+    """
+
+    def entry(
+        name: str, matcher: str | None = None, timeout: int = 10
+    ) -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "hooks": [
+                {"type": "command", "command": _hook_command(name), "timeout": timeout}
+            ]
+        }
+        if matcher is not None:
+            item["matcher"] = matcher
+        return item
+
+    limits = "subagent_limits.py"
     return {
         "hooks": {
             "PreToolUse": [
-                {
-                    "matcher": "Bash",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": " ".join(
-                                shlex.quote(part)
-                                for part in (sys.executable, str(script))
-                            ),
-                            "timeout": 10,
-                        }
-                    ],
-                }
-            ]
+                entry("gandalf_pr_gate.py", "Bash"),
+                entry(limits, "Task|Agent"),
+            ],
+            "PostToolUse": [entry(limits)],
+            "SubagentStart": [entry(limits)],
+            "SubagentStop": [entry(limits)],
         }
     }
 
