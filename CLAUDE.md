@@ -280,6 +280,13 @@ champ `handback_report`, sinon du résultat de l'outil), écrit dans
 `~/.openjarvis/journal/agent_chat.jsonl` (90 jours), route
 `GET /v1/journal/agent-chat`. Vérifié avec un vrai `claude` et le sous-agent Explore.
 
+**Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
+téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
+par `OPENULTRON_PHONE_VOICE_MODEL`), puis traité comme un message tapé (mêmes
+plafonds ; jamais lu comme une `/commande`). Limites : 180 s, 8 Mo. Le bot répond
+« Heard: … » pour que Loïc vérifie la transcription. Testé avec un faux Telegram,
+pas avec le vrai.
+
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
 message envoyé à Claude Code, fin de tâche, approbations, terminaux, fichiers
