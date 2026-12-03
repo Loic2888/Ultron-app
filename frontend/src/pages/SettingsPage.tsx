@@ -1,6 +1,7 @@
 import { Loader2, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 
+import { BrowserSettingsCard } from '../components/Workbench/BrowserSettingsCard';
 import { ClaudeAccountCard } from '../components/Workbench/ClaudeAccountCard';
 import {
   clearServerLogs,
@@ -120,6 +121,8 @@ export function SettingsPage() {
             Set up in <code>.env.local</code> (see Get Started, step 6). The token is never shown here.
           </p>
         </Card>
+
+        <BrowserSettingsCard />
 
         <Card title="Data on this machine">
           <Row label="Journal" value={info?.journal_dir ?? '…'} />

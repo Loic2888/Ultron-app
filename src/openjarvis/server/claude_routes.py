@@ -51,6 +51,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 from openjarvis.server import (
     agent_chat,
+    browser_mcp,
     custom_rules,
     jarvis_policy,
     journal,
@@ -131,6 +132,7 @@ def pr_gate_settings() -> dict[str, Any]:
             "PreToolUse": [
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
+                entry("browser_gate.py", "mcp__playwright__.*"),
             ],
             "PostToolUse": [entry(limits)],
             "SubagentStart": [entry(limits)],
@@ -414,6 +416,19 @@ class Session:
         if self.kind == "code":
             # Rule imposed in code: only the gandalf agent opens pull requests.
             cmd += ["--settings", json.dumps(pr_gate_settings())]
+            # Headless browser, only when turned on in Settings (see browser_mcp).
+            if self.config_dir is None:
+                self.config_dir = tempfile.mkdtemp(prefix="jarvis-mcp-")
+            shots = os.path.join(self.config_dir, "browser")
+            os.makedirs(shots, exist_ok=True)
+            servers = browser_mcp.mcp_servers(shots)
+            if servers:
+                cmd += [
+                    "--mcp-config",
+                    self._write_mcp_config({"mcpServers": servers}),
+                    "--add-dir",
+                    shots,
+                ]
         if self.kind == "code" and self.memory_dir is not None:
             cmd += [
                 "--append-system-prompt",

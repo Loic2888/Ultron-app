@@ -301,6 +301,24 @@ avaient saturé la mémoire de WSL2. Même limite de couverture que le hook Gand
 `claude` lancés à la main). Vérifié avec un vrai `claude`. Agents → Running affiche aussi les
 agents en cours (type, durée, dossier/worktree, dernier outil).
 
+**Navigateur headless pour les fenêtres Claude Code** (`server/browser_mcp.py`,
+`browser_routes.py`, `hooks/browser_gate.py`, `BrowserSettingsCard.tsx`) : **désactivé par défaut**,
+activé dans Settings (`~/.openjarvis/browser.json`, vaut pour les fenêtres ouvertes ensuite). Chaque
+fenêtre `code` reçoit alors son propre serveur MCP `@playwright/mcp` (version **épinglée**), headless,
+profil en mémoire (rien de ton Chrome ni de tes sessions), le Chromium déjà installé
+(`~/.cache/ms-playwright`, sinon message avec `npx playwright install chromium`), captures dans un
+dossier temporaire privé (jamais dans un repo), navigateur fermé après 5 min sans usage. **Règles
+imposées en code** par un hook `PreToolUse` (`mcp__playwright__.*`, valable dans tous les modes, y
+compris `auto`) : `localhost` / `127.0.0.1` / `::1` s'ouvrent librement ; **toute autre adresse
+demande Accepter/Refuser** (une page web peut contenir des consignes visant l'IA) ; `file:`,
+`javascript:`, `data:`… et les outils `browser_run_code_unsafe`, `browser_file_upload`,
+`browser_drop` avec chemins sont **refusés**. `--allowed-origins` n'est volontairement pas utilisé :
+sa doc dit que ce n'est pas une barrière. Limite : un lien cliqué ou un script de la page qui
+change d'adresse n'est pas intercepté (seuls `browser_navigate` et un nouvel onglet le sont). Pas
+compté dans la limite de sous-agents. Vérifié avec un vrai `claude` : page locale lue, adresse
+externe arrêtée en mode `auto`, `run_code` refusé. La carte Accepter/Refuser dans l'app n'a pas été
+vue (l'essai tournait en `claude -p`, sans personne pour répondre).
+
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
 message envoyé à Claude Code, fin de tâche, approbations, terminaux, fichiers
