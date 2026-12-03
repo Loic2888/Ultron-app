@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
-import { ChevronDown, ChevronRight, ClipboardPaste, Copy, File, FilePlus, Folder, FolderPlus, Link, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, ClipboardPaste, Copy, File, FilePlus, Folder, FolderPlus, Link, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 
 import {
   baseName,
@@ -16,8 +16,19 @@ import {
   setTreeClip,
   type ImportItem,
 } from '../../lib/fileActions';
-import { WorkspaceError, copyEntry, createEntry, listTree, type TreeEntry } from '../../lib/workspaceApi';
-import { useWorkspace } from './workspaceStore';
+import {
+  WorkspaceError,
+  copyEntry,
+  createEntry,
+  deleteEntry,
+  listTree,
+  prepareAction,
+  renameEntry,
+  type ActionSummary,
+  type TreeEntry,
+} from '../../lib/workspaceApi';
+import { editorPathsUnder } from './workspaceModel';
+import { isDirty, useWorkspace } from './workspaceStore';
 
 const MUTED = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'target', 'dist']);
 const POLL_MS = 3000;
@@ -248,17 +259,23 @@ function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: (M
 }
 
 function NameDialog({
-  kind,
+  title,
   where,
+  initial = '',
+  placeholder,
+  submitLabel,
   onCancel,
   onSubmit,
 }: {
-  kind: Kind;
+  title: string;
   where: string;
+  initial?: string;
+  placeholder: string;
+  submitLabel: string;
   onCancel: () => void;
   onSubmit: (name: string) => Promise<string>;
 }) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -275,27 +292,27 @@ function NameDialog({
   };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }} onMouseDown={onCancel}>
-      <div
-        role="dialog"
-        aria-label={kind === 'dir' ? 'New folder' : 'New file'}
-        className="metal-panel flex w-80 flex-col gap-2 p-4"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+      <div role="dialog" aria-label={title} className="metal-panel flex w-80 flex-col gap-2 p-4" onMouseDown={(e) => e.stopPropagation()}>
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>
-          {kind === 'dir' ? 'New folder' : 'New file'}
+          {title}
         </div>
         <div className="truncate text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-          in {where}
+          {where}
         </div>
         <input
           autoFocus
           value={name}
+          onFocus={(e) => {
+            // Rename: select the name without its extension, like VS Code.
+            const dot = initial.lastIndexOf('.');
+            e.currentTarget.setSelectionRange(0, dot > 0 ? dot : initial.length);
+          }}
           onChange={(e) => {
             setName(e.target.value);
             setError('');
           }}
           onKeyDown={onKey}
-          placeholder={kind === 'dir' ? 'folder-name' : 'file-name.ext'}
+          placeholder={placeholder}
           className="rounded px-2 py-1 text-sm"
           style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
         />
@@ -309,7 +326,76 @@ function NameDialog({
             Cancel
           </button>
           <button type="button" className="metal-btn text-xs" disabled={busy} onClick={() => void submit()}>
-            Create
+            {submitLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const sizeLabel = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/** What a deletion will do, said before it happens; the server's confirmation token comes with it. */
+function DeleteDialog({
+  summary,
+  unsaved,
+  onCancel,
+  onConfirm,
+}: {
+  summary: ActionSummary;
+  unsaved: string[];
+  onCancel: () => void;
+  onConfirm: () => Promise<string>;
+}) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const what =
+    summary.type === 'dir'
+      ? `the folder “${summary.name}” with ${summary.files} file${summary.files === 1 ? '' : 's'} (${sizeLabel(summary.bytes)})`
+      : `the file “${summary.name}” (${sizeLabel(summary.bytes)})`;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }} onMouseDown={onCancel}>
+      <div
+        role="alertdialog"
+        aria-label="Delete"
+        className="metal-panel flex w-96 flex-col gap-2 p-4"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+      >
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>
+          Delete {what}?
+        </div>
+        <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>
+          It is moved to <code>~/.jarvis-trash</code>, not erased: you can get it back from there.
+        </div>
+        {unsaved.length > 0 && (
+          <div role="alert" className="text-[11px]" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+            Unsaved changes will be lost in: {unsaved.map((p) => p.slice(p.lastIndexOf('/') + 1)).join(', ')}
+          </div>
+        )}
+        {error && (
+          <div role="alert" className="text-[11px]" style={{ color: 'var(--color-error)' }}>
+            {error}
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" autoFocus className="metal-btn text-xs" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="metal-btn text-xs"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              const failure = await onConfirm();
+              setBusy(false);
+              if (failure) setError(failure);
+            }}
+          >
+            Move to trash
           </button>
         </div>
       </div>
@@ -324,6 +410,8 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
   const selected = sel?.path ?? null;
   const [menu, setMenu] = useState<{ x: number; y: number; target: Target } | null>(null);
   const [dialog, setDialog] = useState<{ kind: Kind; parent: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ path: string; type: Kind } | null>(null);
+  const [deleting, setDeleting] = useState<{ path: string; token: string; summary: ActionSummary } | null>(null);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [dropDest, setDropDest] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -417,6 +505,15 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
     },
   };
 
+  const askDelete = async (path: string) => {
+    try {
+      const prep = await prepareAction('delete', path);
+      setDeleting({ path, token: prep.token, summary: prep.summary });
+    } catch (err) {
+      say(failure(err), true);
+    }
+  };
+
   /** Folder that "new" and "paste" act on for a target. */
   const folderOf = (t: Target): string => (t.type === 'dir' || t.type === 'root' ? t.path : parentOf(t.path));
 
@@ -450,6 +547,9 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
     if (t.type !== 'root') {
       items.push(
         'sep',
+        { label: 'Rename…', icon: <Pencil size={12} />, run: () => setRenaming({ path: t.path, type: t.type as Kind }) },
+        { label: 'Delete', icon: <Trash2 size={12} />, run: () => void askDelete(t.path) },
+        'sep',
         {
           label: 'Copy path',
           icon: <Link size={12} />,
@@ -472,6 +572,16 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
   };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'F2' && sel) {
+      e.preventDefault();
+      setRenaming(sel);
+      return;
+    }
+    if (e.key === 'Delete' && sel) {
+      e.preventDefault();
+      void askDelete(sel.path);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && sel) {
       setTreeClip({ path: sel.path, type: sel.type });
       say(`Copied ${baseName(sel.path)}`);
@@ -533,8 +643,10 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.target)} onClose={() => setMenu(null)} />}
       {dialog && (
         <NameDialog
-          kind={dialog.kind}
-          where={relativeTo(repo, dialog.parent) || name}
+          title={dialog.kind === 'dir' ? 'New folder' : 'New file'}
+          placeholder={dialog.kind === 'dir' ? 'folder-name' : 'file-name.ext'}
+          submitLabel="Create"
+          where={`in ${relativeTo(repo, dialog.parent) || name}`}
           onCancel={() => setDialog(null)}
           onSubmit={async (value) => {
             try {
@@ -544,6 +656,61 @@ export function FileTree({ repo, name }: { repo: string; name: string }) {
               setDialog(null);
               emitTreeChange();
               if (dialog.kind === 'file') useWorkspace.getState().openFile(repo, res.path);
+              return '';
+            } catch (err) {
+              return failure(err);
+            }
+          }}
+        />
+      )}
+      {renaming && (
+        <NameDialog
+          title="Rename"
+          placeholder="new-name"
+          submitLabel="Rename"
+          initial={baseName(renaming.path)}
+          where={relativeTo(repo, renaming.path)}
+          onCancel={() => setRenaming(null)}
+          onSubmit={async (value) => {
+            try {
+              // The server shows what it will do and hands back a one-shot token; pressing Rename is the OK.
+              const prep = await prepareAction('rename', renaming.path, value);
+              const res = await renameEntry(renaming.path, value, prep.token);
+              const store = useWorkspace.getState();
+              store.pathRenamed(renaming.path, res.path);
+              const clip = getTreeClip();
+              if (clip && (clip.path === renaming.path || clip.path.startsWith(`${renaming.path}/`))) {
+                setTreeClip({ ...clip, path: res.path + clip.path.slice(renaming.path.length) });
+              }
+              setSel({ path: res.path, type: renaming.type });
+              setOpen((cur) => new Set([...cur].map((p) => (p === renaming.path || p.startsWith(`${renaming.path}/`) ? res.path + p.slice(renaming.path.length) : p))));
+              setRenaming(null);
+              emitTreeChange();
+              say(`Renamed to ${value}`);
+              return '';
+            } catch (err) {
+              return failure(err);
+            }
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteDialog
+          summary={deleting.summary}
+          unsaved={editorPathsUnder(useWorkspace.getState(), deleting.path).filter((p) =>
+            isDirty(useWorkspace.getState().buffers[p]),
+          )}
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            try {
+              await deleteEntry(deleting.path, deleting.token);
+              useWorkspace.getState().pathDeleted(deleting.path);
+              const clip = getTreeClip();
+              if (clip && (clip.path === deleting.path || clip.path.startsWith(`${deleting.path}/`))) setTreeClip(null);
+              setSel(null);
+              setDeleting(null);
+              emitTreeChange();
+              say(`${deleting.summary.name} moved to the trash`);
               return '';
             } catch (err) {
               return failure(err);

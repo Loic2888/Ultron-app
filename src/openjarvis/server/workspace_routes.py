@@ -20,8 +20,12 @@ from __future__ import annotations
 import asyncio
 import hmac
 import os
+import secrets
 import shutil
 import tempfile
+import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -267,6 +271,126 @@ def copy_into(src: Path, dest_dir: Path) -> Path:
     return target
 
 
+TRASH_DIR = ".jarvis-trash"
+CONFIRM_TTL = 120.0
+MAX_PENDING = 50
+
+
+def resolve_entry(path: str, home: Optional[Path] = None) -> Path:
+    """Like ``resolve_inside_home`` but a final symlink is the entry itself.
+
+    Renaming or deleting a link must act on the link, never on what it points to.
+    """
+    raw = Path(path).expanduser()
+    if raw.is_absolute() and raw.is_symlink():
+        parent = resolve_inside_home(str(raw.parent), home)
+        return parent / raw.name
+    return resolve_inside_home(path, home)
+
+
+def protected_reason(target: Path, home: Optional[Path] = None) -> Optional[str]:
+    """Why ``target`` must not be renamed or deleted from the file tree, if so."""
+    root = (home or Path.home()).resolve()
+    if target == root:
+        return "The home folder cannot be changed"
+    if inside_git_dir(target):
+        return "Files inside .git cannot be changed"
+    try:
+        top = target.relative_to(root).parts[0]
+    except (ValueError, IndexError):
+        return "Path must be inside your home directory"
+    if top.startswith(".") or top == TRASH_DIR:
+        return "Hidden folders in the home (settings, keys, trash) are protected"
+    if target.is_dir() and not target.is_symlink() and (target / ".git").exists():
+        return "A repository folder cannot be renamed or deleted from here"
+    return None
+
+
+def move_to_trash(path: str, home: Optional[Path] = None) -> dict[str, str]:
+    """Move a file or folder to ~/.jarvis-trash (recoverable), never rm."""
+    root = (home or Path.home()).resolve()
+    target = resolve_entry(path, home)
+    if target == root:
+        raise ValueError("The home folder cannot be deleted")
+    top = target.relative_to(root).parts[0]
+    if top.startswith(".") or top == TRASH_DIR:
+        raise ValueError(
+            "Hidden folders in the home (settings, keys, trash) are protected"
+        )
+    if (root / TRASH_DIR) in target.parents:
+        raise ValueError("Already in the trash")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    trash = root / TRASH_DIR / f"{stamp}-{target.name}"
+    n = 1
+    while trash.exists():
+        n += 1
+        trash = root / TRASH_DIR / f"{stamp}-{n}-{target.name}"
+    trash.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(target), str(trash))
+    return {"moved_to": str(trash)}
+
+
+class Confirmations:
+    """One-shot confirmations bound to an exact action.
+
+    ``prepare`` shows the owner what will happen and hands back a token;
+    ``consume`` accepts that token once, only for the same action, path and
+    name, within ``CONFIRM_TTL`` seconds. Deleting or renaming without it fails.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[str, tuple[tuple[str, str, str], float]] = {}
+
+    def issue(self, action: str, path: str, new_name: str = "") -> str:
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._lock:
+            self._items = {k: v for k, v in self._items.items() if v[1] > now}
+            if len(self._items) >= MAX_PENDING:
+                oldest = min(self._items, key=lambda k: self._items[k][1])
+                del self._items[oldest]
+            self._items[token] = ((action, path, new_name), now + CONFIRM_TTL)
+        return token
+
+    def consume(self, token: str, action: str, path: str, new_name: str = "") -> bool:
+        with self._lock:
+            item = self._items.pop(token or "", None)
+        if item is None:
+            return False
+        key, expires = item
+        return key == (action, path, new_name) and expires > time.monotonic()
+
+
+def plan_action(
+    action: str, path: str, new_name: str = ""
+) -> tuple[Path, Optional[Path], dict[str, Any]]:
+    """Validate a delete or rename and say what it will do (nothing is changed)."""
+    target = resolve_entry(path)
+    reason = protected_reason(target)
+    if reason:
+        raise PermissionError(reason)
+    size, files = tree_size(target)
+    kind = "dir" if target.is_dir() and not target.is_symlink() else "file"
+    summary: dict[str, Any] = {
+        "action": action,
+        "name": target.name,
+        "type": kind,
+        "files": files,
+        "bytes": size,
+    }
+    destination = None
+    if action == "rename":
+        name = check_name(new_name)
+        if name == target.name:
+            raise ValueError("That is already its name")
+        destination = target.parent / name
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"“{name}” already exists")
+        summary["new_name"] = name
+    return target, destination, summary
+
+
 # --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
@@ -296,6 +420,23 @@ class CreateBody(BaseModel):
 class CopyBody(BaseModel):
     src: str
     dest_dir: str
+
+
+class PrepareBody(BaseModel):
+    action: str  # "delete" or "rename"
+    path: str
+    new_name: str = ""
+
+
+class DeleteBody(BaseModel):
+    path: str
+    token: str
+
+
+class RenameBody(BaseModel):
+    path: str
+    new_name: str
+    token: str
 
 
 def _forbid(reason: str) -> HTTPException:
@@ -546,5 +687,71 @@ def create_workspace_router() -> APIRouter:
         except PermissionError:
             raise HTTPException(status_code=403, detail="Folder is not writable")
         return {"path": str(target)}
+
+    confirmations = Confirmations()
+
+    def _plan(action: str, path: str, new_name: str = ""):
+        try:
+            return plan_action(action, path, new_name)
+        except PermissionError as exc:
+            raise _forbid(str(exc))
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+
+    @router.post("/v1/workspace/prepare")
+    async def workspace_prepare(request: Request, body: PrepareBody) -> dict[str, Any]:
+        """Check a rename/delete and say what it does; returns the one-shot token."""
+        guard(request)
+        if body.action not in ("delete", "rename"):
+            raise HTTPException(
+                status_code=400, detail="Action must be delete or rename"
+            )
+        target, _dest, summary = _plan(body.action, body.path, body.new_name)
+        token = confirmations.issue(
+            body.action, str(target), summary.get("new_name", "")
+        )
+        return {"token": token, "expires_in": int(CONFIRM_TTL), "summary": summary}
+
+    @router.post("/v1/workspace/rename")
+    async def workspace_rename(request: Request, body: RenameBody) -> dict[str, Any]:
+        guard(request)
+        target, dest, _summary = _plan("rename", body.path, body.new_name)
+        if not confirmations.consume(
+            body.token, "rename", str(target), check_name(body.new_name)
+        ):
+            raise _forbid("This rename was not confirmed (or the confirmation expired)")
+        assert dest is not None
+        try:
+            os.rename(target, dest)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not allowed to rename this")
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Rename failed ({exc.strerror})"
+            )
+        journal.log("fichier", f"Renommé : {target} → {dest.name}")
+        return {"path": str(dest)}
+
+    @router.post("/v1/workspace/delete")
+    async def workspace_delete(request: Request, body: DeleteBody) -> dict[str, Any]:
+        """Moves to ~/.jarvis-trash (recoverable); never removes for good."""
+        guard(request)
+        target, _dest, _summary = _plan("delete", body.path)
+        if not confirmations.consume(body.token, "delete", str(target)):
+            raise _forbid(
+                "This deletion was not confirmed (or the confirmation expired)"
+            )
+        try:
+            moved = await asyncio.to_thread(move_to_trash, str(target))
+        except ValueError as exc:
+            raise _bad(exc, 403)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Delete failed ({exc.strerror})"
+            )
+        journal.log("fichier", f"Supprimé (corbeille) : {target}")
+        return {"moved_to": moved["moved_to"]}
 
     return router

@@ -380,7 +380,7 @@ class TestEndpoints:
         assert res.status_code == 413
         assert not (home / "a.txt").exists()
 
-    def test_no_delete_or_rename_route(self, home):
+    def test_file_route_has_no_http_delete(self, home):
         c, h = _client()
         assert (
             c.delete("/v1/workspace/file", params={"path": "x"}, headers=h).status_code
@@ -570,3 +570,184 @@ class TestFileActions:
             ),
         ):
             assert getattr(c, method)(url, **kw).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Rename and delete: only with the confirmation the server handed out
+# ---------------------------------------------------------------------------
+
+
+def prepare(c, h, action, path, new_name=""):
+    return c.post(
+        "/v1/workspace/prepare",
+        json={"action": action, "path": str(path), "new_name": new_name},
+        headers=h,
+    )
+
+
+@posix_only
+class TestRenameDelete:
+    def test_delete_without_confirmation_is_refused(self, home):
+        (home / "a.txt").write_text("x")
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/delete",
+            json={"path": str(home / "a.txt"), "token": "nope"},
+            headers=h,
+        )
+        assert res.status_code == 403
+        assert (home / "a.txt").exists()
+
+    def test_prepare_then_delete_moves_to_trash(self, home):
+        (home / "d").mkdir()
+        (home / "d" / "f.txt").write_text("keep me")
+        c, h = _client()
+        prep = prepare(c, h, "delete", home / "d").json()
+        assert prep["summary"]["type"] == "dir" and prep["summary"]["files"] == 1
+        res = c.post(
+            "/v1/workspace/delete",
+            json={"path": str(home / "d"), "token": prep["token"]},
+            headers=h,
+        )
+        assert res.status_code == 200
+        assert not (home / "d").exists()
+        moved = Path(res.json()["moved_to"])
+        assert (moved / "f.txt").read_text() == "keep me"
+        assert (home / ".jarvis-trash") in moved.parents
+
+    def test_confirmation_is_single_use(self, home):
+        (home / "a.txt").write_text("x")
+        (home / "b.txt").write_text("y")
+        c, h = _client()
+        tok = prepare(c, h, "delete", home / "a.txt").json()["token"]
+        body = {"path": str(home / "a.txt"), "token": tok}
+        assert c.post("/v1/workspace/delete", json=body, headers=h).status_code == 200
+        (home / "a.txt").write_text("again")
+        assert c.post("/v1/workspace/delete", json=body, headers=h).status_code == 403
+        assert (home / "a.txt").exists()
+
+    def test_confirmation_is_for_that_exact_path(self, home):
+        (home / "a.txt").write_text("x")
+        (home / "b.txt").write_text("y")
+        c, h = _client()
+        tok = prepare(c, h, "delete", home / "a.txt").json()["token"]
+        res = c.post(
+            "/v1/workspace/delete",
+            json={"path": str(home / "b.txt"), "token": tok},
+            headers=h,
+        )
+        assert res.status_code == 403 and (home / "b.txt").exists()
+
+    def test_delete_token_does_not_work_for_rename(self, home):
+        (home / "a.txt").write_text("x")
+        c, h = _client()
+        tok = prepare(c, h, "delete", home / "a.txt").json()["token"]
+        res = c.post(
+            "/v1/workspace/rename",
+            json={"path": str(home / "a.txt"), "new_name": "z.txt", "token": tok},
+            headers=h,
+        )
+        assert res.status_code == 403 and (home / "a.txt").exists()
+
+    def test_expired_confirmation_is_refused(self, home, monkeypatch):
+        (home / "a.txt").write_text("x")
+        c, h = _client()
+        tok = prepare(c, h, "delete", home / "a.txt").json()["token"]
+        real = wr.time.monotonic
+        monkeypatch.setattr(wr.time, "monotonic", lambda: real() + wr.CONFIRM_TTL + 1)
+        res = c.post(
+            "/v1/workspace/delete",
+            json={"path": str(home / "a.txt"), "token": tok},
+            headers=h,
+        )
+        assert res.status_code == 403 and (home / "a.txt").exists()
+
+    def test_rename_needs_its_confirmation_and_keeps_content(self, home):
+        (home / "a.txt").write_text("x")
+        c, h = _client()
+        prep = prepare(c, h, "rename", home / "a.txt", "b.txt").json()
+        assert prep["summary"]["new_name"] == "b.txt"
+        wrong = c.post(
+            "/v1/workspace/rename",
+            json={
+                "path": str(home / "a.txt"),
+                "new_name": "other.txt",
+                "token": prep["token"],
+            },
+            headers=h,
+        )
+        assert wrong.status_code == 403
+        prep = prepare(
+            c, h, "rename", home / "a.txt", "b.txt"
+        ).json()  # a wrong try burns the token
+        ok = c.post(
+            "/v1/workspace/rename",
+            json={
+                "path": str(home / "a.txt"),
+                "new_name": "b.txt",
+                "token": prep["token"],
+            },
+            headers=h,
+        )
+        assert ok.status_code == 200
+        assert (home / "b.txt").read_text() == "x" and not (home / "a.txt").exists()
+
+    def test_rename_never_overwrites(self, home):
+        (home / "a.txt").write_text("x")
+        (home / "b.txt").write_text("y")
+        c, h = _client()
+        assert prepare(c, h, "rename", home / "a.txt", "b.txt").status_code == 409
+        assert (home / "b.txt").read_text() == "y"
+
+    @pytest.mark.parametrize("name", ["../x", "a/b", "..", "", "a\x00b", "a.txt"])
+    def test_rename_refuses_bad_names(self, home, name):
+        (home / "a.txt").write_text("x")
+        c, h = _client()
+        assert prepare(c, h, "rename", home / "a.txt", name).status_code == 400
+
+    def test_protected_targets(self, home, tmp_path_factory):
+        (home / "repo" / ".git").mkdir(parents=True)
+        (home / ".ssh").mkdir()
+        (home / "repo" / "f.txt").write_text("x")
+        outside = tmp_path_factory.mktemp("outside")
+        c, h = _client()
+        for target in (home, home / "repo", home / "repo" / ".git", home / ".ssh"):
+            assert prepare(c, h, "delete", target).status_code == 403, target
+            assert prepare(c, h, "rename", target, "zz").status_code == 403, target
+        assert prepare(c, h, "delete", outside).status_code == 403
+        assert prepare(c, h, "delete", home / "repo" / "f.txt").status_code == 200
+
+    def test_symlink_is_moved_not_followed(self, home, tmp_path_factory):
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "keep.txt").write_text("k")
+        (home / "link").symlink_to(outside)
+        c, h = _client()
+        prep = prepare(c, h, "delete", home / "link").json()
+        res = c.post(
+            "/v1/workspace/delete",
+            json={"path": str(home / "link"), "token": prep["token"]},
+            headers=h,
+        )
+        assert res.status_code == 200
+        assert (outside / "keep.txt").read_text() == "k"
+
+    def test_actions_need_the_gates(self, home):
+        (home / "a.txt").write_text("x")
+        c, _ = _client()
+        assert (
+            c.post(
+                "/v1/workspace/prepare",
+                json={"action": "delete", "path": str(home / "a.txt")},
+            ).status_code
+            == 403
+        )
+        assert (
+            c.post(
+                "/v1/workspace/delete", json={"path": str(home / "a.txt"), "token": "t"}
+            ).status_code
+            == 403
+        )
+
+    def test_unknown_action(self, home):
+        c, h = _client()
+        assert prepare(c, h, "wipe", home).status_code == 400

@@ -6,7 +6,9 @@ import {
   addClaudeTab,
   addRepo,
   addTerminal,
+  closeEditorsUnder,
   closeTab,
+  renameEditorsUnder,
   closeTerminal,
   ensureTerminal,
   fromPersisted,
@@ -66,6 +68,10 @@ interface WorkspaceStore extends WorkspaceState {
   /** `force` skips the "changed on disk" check (the user chose to overwrite). */
   saveBuffer: (path: string, force?: boolean) => Promise<SaveResult>;
   dropBuffer: (path: string) => void;
+  /** A file or folder was deleted: close its editor tabs and forget their buffers. */
+  pathDeleted: (path: string) => void;
+  /** A file or folder was renamed: tabs and buffers follow it. */
+  pathRenamed: (from: string, to: string) => void;
 }
 
 function loadInitial(): WorkspaceState {
@@ -174,6 +180,27 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
         });
         return 'error';
       }
+    },
+
+    pathDeleted: (path) => {
+      apply((m) => closeEditorsUnder(m, path));
+      set((s) => {
+        const keep = Object.fromEntries(
+          Object.entries(s.buffers).filter(([p]) => p !== path && !p.startsWith(`${path}/`)),
+        );
+        return { buffers: keep };
+      });
+    },
+
+    pathRenamed: (from, to) => {
+      apply((m) => renameEditorsUnder(m, from, to));
+      set((s) => {
+        const moved: typeof s.buffers = {};
+        for (const [p, b] of Object.entries(s.buffers)) {
+          moved[p === from || p.startsWith(`${from}/`) ? to + p.slice(from.length) : p] = b;
+        }
+        return { buffers: moved };
+      });
     },
 
     dropBuffer: (path) =>

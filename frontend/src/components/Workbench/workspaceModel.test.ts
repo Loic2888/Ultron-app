@@ -6,7 +6,10 @@ import {
   addRepo,
   addTerminal,
   basename,
+  closeEditorsUnder,
   closeTab,
+  renameEditorsUnder,
+  editorPathsUnder,
   closeTerminal,
   ensureTerminal,
   fromPersisted,
@@ -250,5 +253,42 @@ describe('tabLabel', () => {
 
   it('leaves terminals and editors alone', () => {
     expect(tabLabel(term, [term])).toBe('Terminal 3');
+  });
+});
+
+
+describe('deleting and renaming files with open tabs', () => {
+  const withFiles = () => {
+    let s = addRepo(initialState(), A);
+    s = openFile(s, A.path, `${A.path}/src/a.ts`);
+    s = openFile(s, A.path, `${A.path}/src/b.ts`);
+    s = openFile(s, A.path, `${A.path}/other.md`);
+    return s;
+  };
+  const paths = (s: ReturnType<typeof withFiles>) => s.sessions[A.path].tabs.map((t) => t.path);
+
+  it('closes the tabs of a deleted file and of a deleted folder, not of a sibling with the same prefix', () => {
+    const s = withFiles();
+    expect(paths(closeEditorsUnder(s, `${A.path}/src/a.ts`))).toEqual([`${A.path}/src/b.ts`, `${A.path}/other.md`]);
+    expect(paths(closeEditorsUnder(s, `${A.path}/src`))).toEqual([`${A.path}/other.md`]);
+    expect(paths(closeEditorsUnder(s, `${A.path}/sr`))).toHaveLength(3);
+  });
+
+  it('renames the tab of a file, and of every file in a renamed folder', () => {
+    const s = withFiles();
+    const one = renameEditorsUnder(s, `${A.path}/other.md`, `${A.path}/notes.md`);
+    expect(one.sessions[A.path].tabs.find((t) => t.path === `${A.path}/notes.md`)?.title).toBe('notes.md');
+    const dir = renameEditorsUnder(s, `${A.path}/src`, `${A.path}/lib`);
+    expect(paths(dir)).toEqual([`${A.path}/lib/a.ts`, `${A.path}/lib/b.ts`, `${A.path}/other.md`]);
+    expect(dir.sessions[A.path].tabs[0].title).toBe('a.ts');
+  });
+
+  it('lists the open files inside a folder (to warn about unsaved edits)', () => {
+    expect(editorPathsUnder(withFiles(), `${A.path}/src`)).toEqual([`${A.path}/src/a.ts`, `${A.path}/src/b.ts`]);
+  });
+
+  it('leaves the state untouched when nothing matches', () => {
+    const s = withFiles();
+    expect(renameEditorsUnder(s, '/nowhere', '/else')).toBe(s);
   });
 });

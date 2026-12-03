@@ -188,8 +188,8 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `frontend/.../Workbench/` (`workspaceModel.ts` état pur, `workspaceStore.ts`
    buffers et sauvegarde, `FileTree`, `RepoSwitcher`, `FolderPicker`,
    `EditorView`). Règles : chemins confinés au dossier personnel (symlinks
-   suivis), **aucune suppression ni renommage** (viendront avec les
-   approbations), écriture interdite dans `.git`, sauvegarde refusée (409) si le
+   suivis), suppression et renommage **seulement avec la confirmation du
+   serveur** (voir « Actions sur l'arborescence »), écriture interdite dans `.git`, sauvegarde refusée (409) si le
    fichier a changé sur le disque depuis l'ouverture (Claude Code peut l'avoir
    modifié). Chaque repo a ses onglets et ses terminaux ; le workbench reste
    monté quand on change de page (`PersistentWorkbench` dans `App.tsx`).
@@ -272,8 +272,15 @@ ouverts toutes les 3 s, onglet visible, + immédiat après une action). Routes `
 /v1/workspace/create|copy|upload|upload-dir`, mêmes barrières que le reste. Règles imposées côté
 serveur : **jamais d'écrasement** (nom pris = `nom copy`, 409 à la création), rien dans `.git`,
 tout reste dans le dossier personnel (liens suivis), noms sans `/` ni `..`, import 50 Mo par fichier,
-copie 500 Mo / 20 000 fichiers, copie d'un dossier dans lui-même refusée. Toujours **ni
-suppression ni renommage** (viendront avec les approbations). Le presse-papiers de l'arbre est
+copie 500 Mo / 20 000 fichiers, copie d'un dossier dans lui-même refusée. **Renommer et supprimer** (F2 / Suppr / clic droit) :
+validés **en code** en deux temps : `POST /v1/workspace/prepare` dit ce qui va se passer (nom,
+dossier ou fichier, nombre de fichiers, taille) et rend un jeton à usage unique (120 s) lié à
+*cette* action, ce chemin et ce nom ; `POST .../rename` et `.../delete` sont refusés (403) sans lui.
+L'interface montre la boîte de confirmation entre les deux (avertit des modifications non
+enregistrées). La suppression **déplace vers `~/.jarvis-trash`** (récupérable), jamais d'effacement ;
+un renommage n'écrase jamais (409). Protégés : le dossier personnel, `.git`, un dossier qui est un
+repo (contient `.git`), les dossiers cachés du home. Un lien symbolique est renommé ou déplacé
+lui-même, jamais ce qu'il pointe. Les onglets d'éditeur suivent le renommage ou se ferment. Le presse-papiers de l'arbre est
 interne à la page (une page web ne peut pas mettre un fichier dans celui du système). Vérifié
 dans un vrai navigateur (Chromium) ; glisser un *dossier* du système n'a pas pu y être simulé
 (la lecture des dossiers est testée à part).

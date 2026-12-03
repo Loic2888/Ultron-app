@@ -163,3 +163,35 @@ export const uploadFile = (destDir: string, rel: string, file: Blob) =>
 /** Make an (empty) dropped folder. */
 export const uploadFolder = (destDir: string, rel: string) =>
   request<{ path: string }>(`/v1/workspace/upload-dir${q({ dir: destDir, rel })}`, { method: 'POST' });
+
+export interface ActionSummary {
+  action: 'delete' | 'rename';
+  name: string;
+  type: 'file' | 'dir';
+  files: number;
+  bytes: number;
+  new_name?: string;
+}
+
+/** Ask the server what a rename or delete would do; the token it returns is needed to do it. */
+export const prepareAction = (action: 'delete' | 'rename', path: string, newName = '') =>
+  request<{ token: string; expires_in: number; summary: ActionSummary }>('/v1/workspace/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, path, new_name: newName }),
+  });
+
+export const renameEntry = (path: string, newName: string, token: string) =>
+  request<{ path: string }>('/v1/workspace/rename', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, new_name: newName, token }),
+  });
+
+/** Moves to ~/.jarvis-trash (recoverable). */
+export const deleteEntry = (path: string, token: string) =>
+  request<{ moved_to: string }>('/v1/workspace/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, token }),
+  });
