@@ -10,6 +10,7 @@ import {
   reduceEvents,
   resultText,
   runningAgents,
+  agentRuns,
   shortToolName,
   toolSummary,
   type Block,
@@ -280,5 +281,29 @@ describe('what the composer bar shows', () => {
     expect(elapsedLabel(0, 59 * 60_000)).toBe('59m');
     expect(elapsedLabel(0, 65 * 60_000)).toBe('1h 05m');
     expect(elapsedLabel(10_000, 0)).toBe('0s');
+  });
+});
+
+describe('agentRuns', () => {
+  it('lists sub-agent calls with their state', () => {
+    const m = {
+      ...emptyChat(),
+      busy: true,
+      items: [
+        {
+          kind: 'assistant' as const,
+          id: 'a',
+          streaming: false,
+          blocks: [
+            { kind: 'tool' as const, id: 't1', name: 'Task', input: { subagent_type: 'Explore', description: 'look' } },
+            { kind: 'tool' as const, id: 't2', name: 'Agent', input: {}, result: { text: 'ok', isError: false } },
+          ],
+        },
+      ],
+    };
+    expect(agentRuns(m).map((r) => [r.type, r.status])).toEqual([
+      ['Explore', 'running'],
+      ['general-purpose', 'done'],
+    ]);
   });
 });

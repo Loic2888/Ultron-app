@@ -389,6 +389,32 @@ export function runningAgents(m: ChatModel): number {
   return m.busy ? n : 0;
 }
 
+export interface AgentRun {
+  id: string;
+  type: string;
+  description: string;
+  status: 'running' | 'done' | 'error';
+}
+
+/** Every sub-agent call of the conversation, oldest first (for the agents diagram). */
+export function agentRuns(m: ChatModel): AgentRun[] {
+  const runs: AgentRun[] = [];
+  for (const it of m.items) {
+    if (it.kind !== 'assistant') continue;
+    for (const b of it.blocks) {
+      if (b.kind !== 'tool' || (b.name !== 'Task' && b.name !== 'Agent')) continue;
+      const input = isObj(b.input) ? b.input : {};
+      runs.push({
+        id: b.id,
+        type: str(input.subagent_type) || 'general-purpose',
+        description: str(input.description) || str(input.prompt).slice(0, 80),
+        status: !b.result ? (m.busy ? 'running' : 'done') : b.result.isError ? 'error' : 'done',
+      });
+    }
+  }
+  return runs;
+}
+
 /** `claude-opus-5-5` -> `Opus 5.5`; anything else is shown as it is. */
 export function prettyModel(id: string | null | undefined): string {
   if (!id) return '';

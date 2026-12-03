@@ -280,6 +280,27 @@ champ `handback_report`, sinon du résultat de l'outil), écrit dans
 `~/.openjarvis/journal/agent_chat.jsonl` (90 jours), route
 `GET /v1/journal/agent-chat`. Vérifié avec un vrai `claude` et le sous-agent Explore.
 
+**Hook Gandalf** (`server/hooks/gandalf_pr_gate.py`, `pr_gate_settings()` dans
+`claude_routes.py`) : chaque fenêtre Claude Code de l'app est lancée avec
+`--settings` contenant un hook `PreToolUse` sur Bash qui **refuse `gh pr create`**
+sauf si l'appel vient du sous-agent `gandalf` (champ `agent_type` de l'évènement,
+vérifié avec un vrai `claude`). La fenêtre doit donc déléguer à Gandalf. Ne
+couvre pas les `claude` lancés à la main dans un terminal, ni l'outil
+`github_create_pr` de Jarvis (déjà soumis à approbation).
+
+**Limite de sous-agents** (`server/hooks/subagent_limits.py`, `agent_limits_routes.py`,
+`RunningAgentsPanel.tsx`) : chaque fenêtre Claude Code reçoit (`--settings`, en plus du
+hook Gandalf) un hook `PreToolUse` sur `Task`/`Agent` qui **refuse** le lancement quand la
+limite est atteinte (la fenêtre attend puis enchaîne), et des hooks `SubagentStart`,
+`SubagentStop`, `PostToolUse` qui tiennent `~/.openjarvis/agents_running.json` (verrou
+de fichier, réservation de place dès le `PreToolUse` car des appels arrivent en même temps,
+entrées périmées purgées : 2 min si jamais démarré, 30 min sans activité). Défauts : **5
+sous-agents au total** (toutes fenêtres), **1 gandalf**, **1 jason-bourne** ; réglables dans
+Agents → Running (`~/.openjarvis/agent_limits.json`). Cause : 10 gandalf lancés d'un coup
+avaient saturé la mémoire de WSL2. Même limite de couverture que le hook Gandalf (pas les
+`claude` lancés à la main). Vérifié avec un vrai `claude`. Agents → Running affiche aussi les
+agents en cours (type, durée, dossier/worktree, dernier outil).
+
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
 par `OPENULTRON_PHONE_VOICE_MODEL`), puis traité comme un message tapé (mêmes

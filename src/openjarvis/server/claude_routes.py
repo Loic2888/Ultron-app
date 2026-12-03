@@ -32,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import sys
@@ -97,6 +98,45 @@ def find_claude() -> Optional[str]:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def _hook_command(name: str) -> str:
+    script = Path(__file__).resolve().parent / "hooks" / name
+    return " ".join(shlex.quote(part) for part in (sys.executable, str(script)))
+
+
+def pr_gate_settings() -> dict[str, Any]:
+    """Settings of the hooks imposed in code on every Claude Code window.
+
+    * PreToolUse on Bash refuses `gh pr create` outside the gandalf agent;
+    * the sub-agent limits (`subagent_limits.py`): a refusal on Task/Agent when
+      too many run, plus start/stop/tool events that keep the shared state.
+    """
+
+    def entry(
+        name: str, matcher: str | None = None, timeout: int = 10
+    ) -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "hooks": [
+                {"type": "command", "command": _hook_command(name), "timeout": timeout}
+            ]
+        }
+        if matcher is not None:
+            item["matcher"] = matcher
+        return item
+
+    limits = "subagent_limits.py"
+    return {
+        "hooks": {
+            "PreToolUse": [
+                entry("gandalf_pr_gate.py", "Bash"),
+                entry(limits, "Task|Agent"),
+            ],
+            "PostToolUse": [entry(limits)],
+            "SubagentStart": [entry(limits)],
+            "SubagentStop": [entry(limits)],
+        }
+    }
 
 
 def claude_env(environ: dict[str, str] | os._Environ[str]) -> dict[str, str]:
@@ -371,6 +411,9 @@ class Session:
                 "--append-system-prompt",
                 jarvis_policy.PROMPT,
             ]
+        if self.kind == "code":
+            # Rule imposed in code: only the gandalf agent opens pull requests.
+            cmd += ["--settings", json.dumps(pr_gate_settings())]
         if self.kind == "code" and self.memory_dir is not None:
             cmd += [
                 "--append-system-prompt",
