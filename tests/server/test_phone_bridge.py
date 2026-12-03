@@ -94,6 +94,12 @@ class FakeTelegram:
                     "result": self.updates.pop(0) if self.updates else [],
                 },
             )
+        if method == "getFile":
+            return httpx.Response(
+                200, json={"ok": True, "result": {"file_path": "voice/file_1.oga"}}
+            )
+        if "/file/bot" in request.url.path:
+            return httpx.Response(200, content=b"OggS-fake-audio")
         if method == "sendMessage":
             n = sum(1 for m, _ in self.calls if m == "sendMessage")
             return httpx.Response(
@@ -120,6 +126,17 @@ def msg(text, user=OWNER, chat=OWNER, chat_type="private", is_bot=False):
             "text": text,
         },
     }
+
+
+def voice_msg(duration=5, size=1000, user=OWNER, chat=OWNER, chat_type="private"):
+    m = msg("", user=user, chat=chat, chat_type=chat_type)
+    del m["message"]["text"]
+    m["message"]["voice"] = {
+        "file_id": "F1",
+        "duration": duration,
+        "file_size": size,
+    }
+    return m
 
 
 def press(data, user=OWNER, chat=OWNER, chat_type="private"):
@@ -652,3 +669,101 @@ class TestInstall:
         )
         assert env.get("PATH") == "/bin"
         assert not [k for k in env if "PHONE" in k or "TELEGRAM" in k]
+
+
+class TestVoice:
+    def test_a_voice_message_is_transcribed_locally_and_becomes_a_task(
+        self, home, fake_claude, monkeypatch
+    ):
+        async def go():
+            bridge, fake = make()
+            seen = []
+
+            def fake_stt(audio, suffix):
+                seen.append((audio, suffix))
+                return "open the project"
+
+            monkeypatch.setattr(bridge, "transcribe", fake_stt)
+            await bridge.handle_update(voice_msg())
+            await settle(bridge, fake, lambda: any("echo:" in t for t in fake.sent()))
+            sent = fake.sent()
+            await finish(bridge)
+            return seen, sent
+
+        seen, sent = asyncio.run(go())
+        assert seen == [(b"OggS-fake-audio", "oga")]
+        assert "Heard: open the project" in sent
+        assert any("echo: open the project" in t for t in sent)
+
+    def test_a_spoken_slash_command_is_not_a_command(self, monkeypatch):
+        async def go():
+            bridge, fake = make()
+            monkeypatch.setattr(bridge, "transcribe", lambda a, s: "/new")
+            called = []
+
+            async def task(text):
+                called.append(text)
+
+            monkeypatch.setattr(bridge, "_task", task)
+            await bridge.handle_update(voice_msg())
+            await bridge.api.close()
+            return called
+
+        assert asyncio.run(go()) == ["/new"]
+
+    def test_too_long_or_too_big_is_refused_without_download(self):
+        async def go():
+            bridge, fake = make()
+            await bridge.handle_update(voice_msg(duration=pb.MAX_VOICE_SECONDS + 1))
+            await bridge.handle_update(voice_msg(size=pb.MAX_VOICE_BYTES + 1))
+            await bridge.api.close()
+            return fake
+
+        fake = asyncio.run(go())
+        assert len(fake.sent()) == 2
+        assert not any(m == "getFile" for m, _ in fake.calls)
+
+    def test_a_stranger_voice_message_is_ignored(self):
+        async def go():
+            bridge, fake = make()
+            await bridge.handle_update(voice_msg(user=999))
+            await bridge.api.close()
+            return bridge, fake
+
+        bridge, fake = asyncio.run(go())
+        assert fake.calls == [] and bridge.rejected == 1
+
+    def test_silence_and_failures_are_reported(self, monkeypatch):
+        async def go():
+            bridge, fake = make()
+            monkeypatch.setattr(bridge, "transcribe", lambda a, s: "")
+            await bridge.handle_update(voice_msg())
+
+            def boom(a, s):
+                raise RuntimeError("model missing")
+
+            monkeypatch.setattr(bridge, "transcribe", boom)
+            await bridge.handle_update(voice_msg())
+            await bridge.api.close()
+            return fake.sent()
+
+        sent = asyncio.run(go())
+        assert sent[0].startswith("I heard nothing")
+        assert "RuntimeError" in sent[1] and "model missing" not in sent[1]
+
+    def test_the_token_never_appears_in_a_download_error(self):
+        async def go():
+            bridge, fake = make()
+            fake.fail_next = None
+            await bridge.api.close()
+            bridge.api._client = httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda r: (_ for _ in ()).throw(httpx.ConnectError(str(r.url)))
+                )
+            )
+            with pytest.raises(pb.TelegramError) as err:
+                await bridge.api.download("F1", 10)
+            await bridge.api.close()
+            return str(err.value)
+
+        assert TOKEN not in asyncio.run(go())

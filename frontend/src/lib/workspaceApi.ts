@@ -135,3 +135,31 @@ export const cloneRepository = (url: string, parent: string, name = '') =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, parent, name }),
   });
+
+/** Create an empty file or folder named `name` inside `parent` (409 if it exists). */
+export const createEntry = (parent: string, name: string, type: 'file' | 'dir') =>
+  request<{ path: string; type: 'file' | 'dir' }>('/v1/workspace/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parent, name, type }),
+  });
+
+/** Copy a file or folder into `destDir`; the server picks a free name ("a copy.txt"). */
+export const copyEntry = (src: string, destDir: string) =>
+  request<{ path: string }>('/v1/workspace/copy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ src, dest_dir: destDir }),
+  });
+
+/** Save the bytes of a dropped or pasted file as `destDir/rel` (parents created, never overwrites). */
+export const uploadFile = (destDir: string, rel: string, file: Blob) =>
+  request<{ path: string; size: number }>(`/v1/workspace/upload${q({ dir: destDir, rel })}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+
+/** Make an (empty) dropped folder. */
+export const uploadFolder = (destDir: string, rel: string) =>
+  request<{ path: string }>(`/v1/workspace/upload-dir${q({ dir: destDir, rel })}`, { method: 'POST' });

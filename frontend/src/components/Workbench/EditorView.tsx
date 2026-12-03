@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Editor, { useMonaco, type OnMount } from '@monaco-editor/react';
-import { Save } from 'lucide-react';
+import { Save, WrapText } from 'lucide-react';
 
 import './monacoSetup';
 import { isDirty, useWorkspace } from './workspaceStore';
@@ -33,6 +33,7 @@ export default function EditorView({
   const setContent = useWorkspace((s) => s.setContent);
   const saveBuffer = useWorkspace((s) => s.saveBuffer);
   const pathRef = useRef(path);
+  const [wrap, setWrap] = useState(true);
   pathRef.current = path;
 
   // Show what is on disk now (unless the user has unsaved edits).
@@ -63,6 +64,8 @@ export default function EditorView({
     editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => {
       void save();
     });
+    // Same shortcut as VS Code: Alt+Z turns line wrapping on or off.
+    editor.addCommand(m.KeyMod.Alt | m.KeyCode.KeyZ, () => setWrap((w) => !w));
   };
 
   if (!buffer || buffer.status === 'loading') {
@@ -104,6 +107,15 @@ export default function EditorView({
         <button
           type="button"
           className="metal-btn ml-auto text-xs"
+          aria-pressed={wrap}
+          title="Wrap long lines (Alt+Z)"
+          onClick={() => setWrap((w) => !w)}
+        >
+          <WrapText size={12} /> Wrap
+        </button>
+        <button
+          type="button"
+          className="metal-btn text-xs"
           disabled={!dirty}
           onClick={() => void save()}
           title="Save (Ctrl+S)"
@@ -128,6 +140,9 @@ export default function EditorView({
             scrollBeyondLastLine: false,
             renderWhitespace: 'selection',
             tabSize: 2,
+            // Long lines wrap at the edge of the panel instead of scrolling sideways.
+            wordWrap: wrap ? 'on' : 'off',
+            wrappingIndent: 'indent',
             padding: { top: 8 },
           }}
         />

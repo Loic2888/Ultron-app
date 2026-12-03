@@ -264,6 +264,20 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    propre serveur, vérifie les mises à jour sur le dépôt d'origine) : **ne pas
    l'utiliser** sans le retravailler. Guide : `docs/windows-et-telephone.md`.
 
+**Actions sur l'arborescence** (`workspace_routes.py`, `FileTree.tsx`, `lib/fileActions.ts`) :
+clic droit (nouveau fichier / dossier, copier, coller, copier le chemin, rafraîchir), Ctrl+C / Ctrl+V
+sur l'élément sélectionné (le collage accepte aussi des fichiers du système), glisser-déposer de
+fichiers et dossiers depuis le système, rafraîchissement tout seul (relecture des dossiers
+ouverts toutes les 3 s, onglet visible, + immédiat après une action). Routes `POST
+/v1/workspace/create|copy|upload|upload-dir`, mêmes barrières que le reste. Règles imposées côté
+serveur : **jamais d'écrasement** (nom pris = `nom copy`, 409 à la création), rien dans `.git`,
+tout reste dans le dossier personnel (liens suivis), noms sans `/` ni `..`, import 50 Mo par fichier,
+copie 500 Mo / 20 000 fichiers, copie d'un dossier dans lui-même refusée. Toujours **ni
+suppression ni renommage** (viendront avec les approbations). Le presse-papiers de l'arbre est
+interne à la page (une page web ne peut pas mettre un fichier dans celui du système). Vérifié
+dans un vrai navigateur (Chromium) ; glisser un *dossier* du système n'a pas pu y être simulé
+(la lecture des dossiers est testée à part).
+
 **Agents spécialisés** (`server/specialist_agents.py`, `specialist_routes.py`,
 `docs/agents-specialises.md`) : un agent = un sous-agent Claude Code
 `~/.claude/agents/ultron-<nom>.md` (visible par toutes les fenêtres, validations
@@ -318,6 +332,13 @@ change d'adresse n'est pas intercepté (seuls `browser_navigate` et un nouvel on
 compté dans la limite de sous-agents. Vérifié avec un vrai `claude` : page locale lue, adresse
 externe arrêtée en mode `auto`, `run_code` refusé. La carte Accepter/Refuser dans l'app n'a pas été
 vue (l'essai tournait en `claude -p`, sans personne pour répondre).
+
+**Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
+téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
+par `OPENULTRON_PHONE_VOICE_MODEL`), puis traité comme un message tapé (mêmes
+plafonds ; jamais lu comme une `/commande`). Limites : 180 s, 8 Mo. Le bot répond
+« Heard: … » pour que Loïc vérifie la transcription. Testé avec un faux Telegram,
+pas avec le vrai.
 
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,

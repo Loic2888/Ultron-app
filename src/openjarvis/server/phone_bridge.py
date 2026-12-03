@@ -24,8 +24,14 @@ Safety design (the phone is the riskiest door into the app):
 * The bot token is part of Telegram's URLs, so request logging is silenced and
   errors never contain the URL.
 
-What goes through Telegram's servers is the text of your messages and Ultron's
-answers. Nothing else leaves the machine because of this feature.
+* **Voice messages are transcribed on this machine** (faster-whisper, local
+  model). The audio is downloaded from Telegram, turned into text in memory and
+  never sent anywhere else; the text then goes through the same caps as a typed
+  message. A voice message is never read as a ``/command``.
+
+What goes through Telegram's servers is the text of your messages, your voice
+messages and Ultron's answers. Nothing else leaves the machine because of this
+feature.
 """
 
 from __future__ import annotations
@@ -51,12 +57,15 @@ logger = logging.getLogger("openjarvis.phone")
 TELEGRAM_API = "https://api.telegram.org"
 POLL_SECONDS = 25
 MAX_REPLY_CHARS = 3800  # Telegram refuses more than 4096 per message
+MAX_VOICE_SECONDS = 180
+MAX_VOICE_BYTES = 8 * 1024 * 1024
 
 HELP = (
     "Ultron on your phone.\n\n"
     "Write what you want done (open a project, start a Claude Code chat, "
     "send it instructions...). Creating or deleting anything asks you first, "
     "with buttons.\n\n"
+    "You can also send a voice message: it is turned into text on the PC.\n\n"
     "/status  usage and state\n"
     "/stop    interrupt the current task\n"
     "/new     start a fresh conversation\n"
@@ -153,6 +162,24 @@ class TelegramApi:
             params["reply_markup"] = {"inline_keyboard": buttons}
         return await self.call("sendMessage", **params)
 
+    async def download(self, file_id: str, max_bytes: int) -> tuple[bytes, str]:
+        """Bytes and file name of a Telegram file (the token stays in this class)."""
+        info = await self.call("getFile", file_id=file_id)
+        path = str((info or {}).get("file_path") or "")
+        if not path:
+            raise TelegramError("Telegram gave no file path")
+        try:
+            res = await self._client.get(
+                self._url.replace("/bot", "/file/bot", 1) + path
+            )
+        except httpx.HTTPError as exc:
+            raise TelegramError(f"network error ({type(exc).__name__})") from None
+        if res.status_code != 200:
+            raise TelegramError(f"download failed (HTTP {res.status_code})")
+        if len(res.content) > max_bytes:
+            raise TelegramError("file too large")
+        return res.content, path.rsplit("/", 1)[-1]
+
     async def answer_callback(self, callback_id: str, text: str = "") -> None:
         await self.call("answerCallbackQuery", callback_query_id=callback_id, text=text)
 
@@ -195,6 +222,7 @@ class PhoneBridge:
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
+        self.stt: Any = None  # local speech-to-text, loaded on the first voice message
 
     # ---- who may talk ------------------------------------------------------
 
@@ -257,6 +285,10 @@ class PhoneBridge:
             text = msg.get("text")
             if isinstance(text, str) and text.strip():
                 await self._on_text(text.strip())
+                return
+            voice = msg.get("voice") or msg.get("audio")
+            if isinstance(voice, dict):
+                await self._on_voice(voice)
             return
         cb = update.get("callback_query")
         if isinstance(cb, dict):
@@ -271,6 +303,55 @@ class PhoneBridge:
     async def say(self, text: str) -> None:
         for part in chunks(text):
             await self.api.send(self.cfg.owner_id, part)
+
+    async def _on_voice(self, voice: dict) -> None:
+        """Transcribe a voice message on this machine, then handle it as a task."""
+        duration = voice.get("duration")
+        size = voice.get("file_size")
+        file_id = voice.get("file_id")
+        if not isinstance(file_id, str) or not file_id:
+            return
+        if isinstance(duration, int) and duration > MAX_VOICE_SECONDS:
+            return await self.say(
+                f"Voice message too long ({duration} s, "
+                f"the limit is {MAX_VOICE_SECONDS} s)."
+            )
+        if isinstance(size, int) and size > MAX_VOICE_BYTES:
+            return await self.say("Voice message too big.")
+        if self._recent() >= self.cfg.max_per_hour:
+            return await self.say(
+                f"Hourly limit reached ({self.cfg.max_per_hour} messages). Try later."
+            )
+        try:
+            audio, name = await self.api.download(file_id, MAX_VOICE_BYTES)
+        except TelegramError as exc:
+            return await self.say(f"Could not download the voice message: {exc}")
+        suffix = name.rsplit(".", 1)[-1] if "." in name else "ogg"
+        try:
+            text = await asyncio.to_thread(self.transcribe, audio, suffix)
+        except Exception as exc:  # noqa: BLE001 - tell the owner, whatever it is
+            logger.warning(
+                "phone bridge: transcription failed (%s)", type(exc).__name__
+            )
+            return await self.say(
+                f"Could not transcribe the voice message ({type(exc).__name__})."
+            )
+        if not text:
+            return await self.say("I heard nothing in that voice message.")
+        await self.say(f"Heard: {text}")
+        await self._task(text)
+
+    def transcribe(self, audio: bytes, suffix: str) -> str:
+        """Speech to text with the local faster-whisper model (blocking)."""
+        if self.stt is None:
+            from openjarvis.speech.faster_whisper import FasterWhisperBackend
+
+            self.stt = FasterWhisperBackend(
+                model_size=os.environ.get("OPENULTRON_PHONE_VOICE_MODEL", "base"),
+                device="cpu",
+                compute_type="int8",
+            )
+        return self.stt.transcribe(audio, format=suffix).text.strip()
 
     async def _on_text(self, text: str) -> None:
         command = text.split()[0].lower().split("@")[0] if text.startswith("/") else ""

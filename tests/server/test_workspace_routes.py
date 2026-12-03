@@ -386,3 +386,187 @@ class TestEndpoints:
             c.delete("/v1/workspace/file", params={"path": "x"}, headers=h).status_code
             == 405
         )
+
+
+# ---------------------------------------------------------------------------
+# Create, copy, upload (context menu, paste, drag and drop)
+# ---------------------------------------------------------------------------
+
+
+@posix_only
+class TestFileActions:
+    def test_unique_name(self, tmp_path):
+        (tmp_path / "a.txt").write_text("x")
+        assert wr.unique_name(tmp_path, "b.txt") == "b.txt"
+        assert wr.unique_name(tmp_path, "a.txt") == "a copy.txt"
+        (tmp_path / "a copy.txt").write_text("x")
+        assert wr.unique_name(tmp_path, "a.txt") == "a copy 2.txt"
+
+    def test_create_file_and_folder_never_overwrite(self, home):
+        c, h = _client()
+        url = "/v1/workspace/create"
+        ok = c.post(
+            url, json={"parent": str(home), "name": "n.md", "type": "file"}, headers=h
+        )
+        assert ok.status_code == 200 and (home / "n.md").is_file()
+        assert (
+            c.post(
+                url, json={"parent": str(home), "name": "d", "type": "dir"}, headers=h
+            ).status_code
+            == 200
+        )
+        again = c.post(
+            url, json={"parent": str(home), "name": "n.md", "type": "file"}, headers=h
+        )
+        assert again.status_code == 409
+
+    @pytest.mark.parametrize("name", ["../x", "a/b", "..", "", "a\x00b"])
+    def test_create_refuses_bad_names(self, home, name):
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/create",
+            json={"parent": str(home), "name": name, "type": "file"},
+            headers=h,
+        )
+        assert res.status_code == 400
+
+    def test_create_refuses_git_and_outside_home(self, home):
+        (home / "r" / ".git").mkdir(parents=True)
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/create",
+            json={"parent": str(home / "r" / ".git"), "name": "x", "type": "file"},
+            headers=h,
+        )
+        assert res.status_code == 403
+        res = c.post(
+            "/v1/workspace/create",
+            json={"parent": "/tmp", "name": "x", "type": "file"},
+            headers=h,
+        )
+        assert res.status_code == 403
+
+    def test_copy_file_and_folder_get_free_names(self, home):
+        (home / "d").mkdir()
+        (home / "d" / "f.txt").write_text("hello")
+        c, h = _client()
+        first = c.post(
+            "/v1/workspace/copy",
+            json={"src": str(home / "d" / "f.txt"), "dest_dir": str(home / "d")},
+            headers=h,
+        )
+        assert first.status_code == 200
+        assert (home / "d" / "f copy.txt").read_text() == "hello"
+        folder = c.post(
+            "/v1/workspace/copy",
+            json={"src": str(home / "d"), "dest_dir": str(home)},
+            headers=h,
+        )
+        assert folder.status_code == 200
+        assert (home / "d copy" / "f.txt").read_text() == "hello"
+
+    def test_copy_folder_into_itself_is_refused(self, home):
+        (home / "d" / "sub").mkdir(parents=True)
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/copy",
+            json={"src": str(home / "d"), "dest_dir": str(home / "d" / "sub")},
+            headers=h,
+        )
+        assert res.status_code == 400
+
+    def test_copy_does_not_follow_symlinks_out_of_a_folder(
+        self, home, tmp_path_factory
+    ):
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "secret.txt").write_text("s")
+        (home / "d").mkdir()
+        (home / "d" / "link").symlink_to(outside)
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/copy",
+            json={"src": str(home / "d"), "dest_dir": str(home)},
+            headers=h,
+        )
+        assert res.status_code == 200
+        assert (home / "d copy" / "link").is_symlink()
+
+    def test_upload_creates_parents_and_refuses_overwrite(self, home):
+        c, h = _client()
+        params = {"dir": str(home), "rel": "dropped/sub/a.bin"}
+        res = c.post(
+            "/v1/workspace/upload", params=params, content=b"\x00\x01data", headers=h
+        )
+        assert res.status_code == 200
+        assert (home / "dropped" / "sub" / "a.bin").read_bytes() == b"\x00\x01data"
+        again = c.post("/v1/workspace/upload", params=params, content=b"x", headers=h)
+        assert again.status_code == 409
+        assert (home / "dropped" / "sub" / "a.bin").read_bytes() == b"\x00\x01data"
+
+    @pytest.mark.parametrize("rel", ["../evil", "a/../../evil", ""])
+    def test_upload_cannot_escape(self, home, rel):
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/upload",
+            params={"dir": str(home), "rel": rel},
+            content=b"x",
+            headers=h,
+        )
+        assert res.status_code in (400, 403)
+        assert not (home.parent / "evil").exists()
+
+    def test_upload_through_a_symlink_leaving_home_is_refused(
+        self, home, tmp_path_factory
+    ):
+        outside = tmp_path_factory.mktemp("outside")
+        (home / "link").symlink_to(outside)
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/upload",
+            params={"dir": str(home), "rel": "link/x.txt"},
+            content=b"x",
+            headers=h,
+        )
+        assert res.status_code == 403
+        assert not (outside / "x.txt").exists()
+
+    def test_upload_into_git_is_refused(self, home):
+        (home / "r" / ".git").mkdir(parents=True)
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/upload",
+            params={"dir": str(home / "r"), "rel": ".git/hooks/x"},
+            content=b"x",
+            headers=h,
+        )
+        assert res.status_code == 403
+
+    def test_upload_dir_makes_empty_folders(self, home):
+        c, h = _client()
+        res = c.post(
+            "/v1/workspace/upload-dir",
+            params={"dir": str(home), "rel": "a/b/c"},
+            headers=h,
+        )
+        assert res.status_code == 200 and (home / "a" / "b" / "c").is_dir()
+
+    def test_actions_need_the_gates(self, home):
+        c, _ = _client()
+        for method, url, kw in (
+            (
+                "post",
+                "/v1/workspace/create",
+                {"json": {"parent": str(home), "name": "x", "type": "file"}},
+            ),
+            (
+                "post",
+                "/v1/workspace/copy",
+                {"json": {"src": str(home), "dest_dir": str(home)}},
+            ),
+            (
+                "post",
+                "/v1/workspace/upload",
+                {"params": {"dir": str(home), "rel": "x"}, "content": b"x"},
+            ),
+        ):
+            assert getattr(c, method)(url, **kw).status_code == 403
