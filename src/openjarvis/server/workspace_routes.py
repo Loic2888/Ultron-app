@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -186,6 +187,86 @@ def atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_COPY_BYTES = 500 * 1024 * 1024
+MAX_COPY_FILES = 20_000
+
+
+def unique_name(folder: Path, name: str) -> str:
+    """``name`` if free in ``folder``, else ``name copy``, ``name copy 2``..."""
+
+    def taken(candidate: str) -> bool:
+        path = folder / candidate
+        return path.exists() or path.is_symlink()
+
+    if not taken(name):
+        return name
+    stem, ext = os.path.splitext(name)
+    for n in range(1, 1000):
+        suffix = " copy" if n == 1 else f" copy {n}"
+        candidate = f"{stem}{suffix}{ext}"
+        if not taken(candidate):
+            return candidate
+    raise ValueError("Too many copies of this name")
+
+
+def check_name(name: str) -> str:
+    """A single file or folder name: no separator, no dot-dot, no NUL."""
+    name = (name or "").strip()
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+        raise ValueError("Invalid name")
+    if len(name.encode("utf-8")) > 255:
+        raise ValueError("Name is too long")
+    return name
+
+
+def check_relative(rel: str) -> list[str]:
+    """Parts of a relative path (``dir/sub/file.txt``), each a valid name."""
+    parts = [p for p in (rel or "").replace("\\", "/").split("/") if p]
+    if not parts or len(parts) > 40:
+        raise ValueError("Invalid path")
+    return [check_name(p) for p in parts]
+
+
+def tree_size(path: Path) -> tuple[int, int]:
+    """(bytes, number of files) under ``path``; symlinks are not followed."""
+    if path.is_symlink() or path.is_file():
+        try:
+            return path.lstat().st_size, 1
+        except OSError:
+            return 0, 1
+    total = files = 0
+    for root, dirs, names in os.walk(path, followlinks=False):
+        files += len(names)
+        for n in names:
+            try:
+                total += os.lstat(os.path.join(root, n)).st_size
+            except OSError:
+                pass
+        if files > MAX_COPY_FILES or total > MAX_COPY_BYTES:
+            break
+    return total, files
+
+
+def copy_into(src: Path, dest_dir: Path) -> Path:
+    """Copy a file or folder into ``dest_dir`` under a free name; never overwrites."""
+    if not dest_dir.is_dir():
+        raise ValueError("Destination is not a folder")
+    if inside_git_dir(dest_dir) or inside_git_dir(src):
+        raise PermissionError("Copying from or into .git is not allowed")
+    if src.is_dir() and (dest_dir == src or src in dest_dir.parents):
+        raise ValueError("A folder cannot be copied into itself")
+    size, files = tree_size(src)
+    if size > MAX_COPY_BYTES or files > MAX_COPY_FILES:
+        raise ValueError("Too big to copy here (over 500 MB or 20 000 files)")
+    target = dest_dir / unique_name(dest_dir, src.name)
+    if src.is_dir():
+        shutil.copytree(src, target, symlinks=True)
+    else:
+        shutil.copy2(src, target)
+    return target
+
+
 # --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
@@ -204,6 +285,17 @@ class WriteBody(BaseModel):
     # changed on disk since, the write is refused (409) so a stale editor
     # buffer never silently overwrites what Claude Code (or you) just saved.
     expected_mtime: Optional[str] = None
+
+
+class CreateBody(BaseModel):
+    parent: str
+    name: str
+    type: str  # "file" or "dir"
+
+
+class CopyBody(BaseModel):
+    src: str
+    dest_dir: str
 
 
 def _forbid(reason: str) -> HTTPException:
@@ -342,5 +434,117 @@ def create_workspace_router() -> APIRouter:
             "size": len(data),
             "mtime": mtime_token(resolved),
         }
+
+    @router.post("/v1/workspace/create")
+    async def workspace_create(request: Request, body: CreateBody) -> dict[str, Any]:
+        guard(request)
+        if body.type not in ("file", "dir"):
+            raise HTTPException(status_code=400, detail="Type must be file or dir")
+        try:
+            parent = resolve_inside_home(body.parent)
+            name = check_name(body.name)
+            target = resolve_inside_home(str(parent / name), must_exist=False)
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+        if not parent.is_dir():
+            raise HTTPException(status_code=400, detail="Parent is not a folder")
+        if inside_git_dir(target):
+            raise _forbid("Nothing can be created inside .git")
+        if target.exists() or target.is_symlink():
+            raise HTTPException(status_code=409, detail=f"“{name}” already exists")
+        try:
+            if body.type == "dir":
+                target.mkdir()
+            else:
+                target.touch(exist_ok=False)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Folder is not writable")
+        journal.log("fichier", f"Créé : {target}")
+        return {"path": str(target), "type": body.type}
+
+    @router.post("/v1/workspace/copy")
+    async def workspace_copy(request: Request, body: CopyBody) -> dict[str, Any]:
+        guard(request)
+        try:
+            src = resolve_inside_home(body.src)
+            dest = resolve_inside_home(body.dest_dir)
+            target = await asyncio.to_thread(copy_into, src, dest)
+        except PermissionError as exc:
+            raise _forbid(str(exc) or "Not allowed")
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Copy failed ({exc.strerror})")
+        journal.log("fichier", f"Copié : {src} → {target}")
+        return {"path": str(target)}
+
+    @router.post("/v1/workspace/upload")
+    async def workspace_upload(request: Request, dir: str, rel: str) -> dict[str, Any]:
+        """Raw body = file bytes saved as ``dir/rel``; parents made, no overwrite."""
+        guard(request)
+        try:
+            base = resolve_inside_home(dir)
+            parts = check_relative(rel)
+            target = base.joinpath(*parts)
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+        if not base.is_dir():
+            raise HTTPException(status_code=400, detail="Destination is not a folder")
+        try:
+            real_parent = target.parent
+            while not real_parent.exists():
+                real_parent = real_parent.parent
+            resolve_inside_home(str(real_parent))  # symlinks must not lead outside
+        except ValueError as exc:
+            raise _bad(exc, 403)
+        if inside_git_dir(target):
+            raise _forbid("Nothing can be written inside .git")
+        if target.exists() or target.is_symlink():
+            raise HTTPException(status_code=409, detail=f"“{parts[-1]}” already exists")
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413, detail="File is too large (over 50 MB)"
+            )
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413, detail="File is too large (over 50 MB)"
+                )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(target, bytes(data))
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Folder is not writable")
+        journal.log("fichier", f"Importé : {target}")
+        return {"path": str(target), "size": len(data)}
+
+    @router.post("/v1/workspace/upload-dir")
+    async def workspace_upload_dir(
+        request: Request, dir: str, rel: str
+    ) -> dict[str, Any]:
+        """Creates an (empty) folder ``dir/rel``; an existing folder is fine."""
+        guard(request)
+        try:
+            base = resolve_inside_home(dir)
+            parts = check_relative(rel)
+        except ValueError as exc:
+            raise _bad(exc, 403 if "inside" in str(exc) else 400)
+        target = base.joinpath(*parts)
+        try:
+            resolve_inside_home(str(base))
+            if inside_git_dir(target):
+                raise _forbid("Nothing can be created inside .git")
+            target.mkdir(parents=True, exist_ok=True)
+            resolve_inside_home(str(target))
+        except ValueError as exc:
+            raise _bad(exc, 403)
+        except (FileExistsError, NotADirectoryError):
+            raise HTTPException(status_code=409, detail="A file is in the way")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Folder is not writable")
+        return {"path": str(target)}
 
     return router
