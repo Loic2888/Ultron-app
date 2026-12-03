@@ -21,10 +21,8 @@ import asyncio
 import hmac
 import itertools
 import os
-import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -44,7 +42,11 @@ from openjarvis.server.terminal_routes import (
     host_header_is_loopback,
     is_loopback_address,
 )
-from openjarvis.server.workspace_routes import guard, resolve_inside_home
+from openjarvis.server.workspace_routes import (
+    guard,
+    move_to_trash,
+    resolve_inside_home,
+)
 
 SCREEN_TIMEOUT = 25.0
 KEEPALIVE_SECONDS = 15.0
@@ -256,27 +258,7 @@ def create_repo(path: str, home: Optional[Path] = None) -> dict[str, str]:
 
 def delete_path(path: str, home: Optional[Path] = None) -> dict[str, str]:
     """Move a file or folder to ~/.jarvis-trash (recoverable), never rm."""
-    root = (home or Path.home()).resolve()
-    target = resolve_inside_home(path, home)
-    if target == root:
-        raise ValueError("The home folder cannot be deleted")
-    relative = target.relative_to(root)
-    top = relative.parts[0]
-    if top.startswith(".") or top == TRASH_DIR:
-        raise ValueError(
-            "Hidden folders in the home (settings, keys, trash) are protected"
-        )
-    if (root / TRASH_DIR) in target.parents:
-        raise ValueError("Already in the trash")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    trash = root / TRASH_DIR / f"{stamp}-{target.name}"
-    n = 1
-    while trash.exists():
-        n += 1
-        trash = root / TRASH_DIR / f"{stamp}-{n}-{target.name}"
-    trash.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(target), str(trash))
-    return {"moved_to": str(trash)}
+    return move_to_trash(path, home)
 
 
 # --------------------------------------------------------------------------

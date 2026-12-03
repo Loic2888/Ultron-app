@@ -210,6 +210,42 @@ export function closeTerminal(s: WorkspaceState, repo: string, id: number): Work
 // ---- queries --------------------------------------------------------------
 
 /** Every file path open in an editor tab, across all repos. */
+const isUnder = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
+
+/** Editor tabs of a deleted file (or of every file inside a deleted folder) are closed. */
+export function closeEditorsUnder(s: WorkspaceState, root: string): WorkspaceState {
+  let next = s;
+  for (const [repo, session] of Object.entries(s.sessions)) {
+    for (const tab of session.tabs) {
+      if (tab.kind === 'editor' && tab.path && isUnder(tab.path, root)) next = closeTab(next, repo, tab.id);
+    }
+  }
+  return next;
+}
+
+/** After a rename, editor tabs follow the file (or the folder their file is in). */
+export function renameEditorsUnder(s: WorkspaceState, from: string, to: string): WorkspaceState {
+  let changed = false;
+  const sessions: Record<string, RepoSession> = {};
+  for (const [repo, session] of Object.entries(s.sessions)) {
+    sessions[repo] = {
+      ...session,
+      tabs: session.tabs.map((tab) => {
+        if (tab.kind !== 'editor' || !tab.path || !isUnder(tab.path, from)) return tab;
+        changed = true;
+        const path = to + tab.path.slice(from.length);
+        return { ...tab, path, title: tab.path === from ? basename(to) : tab.title };
+      }),
+    };
+  }
+  return changed ? { ...s, sessions } : s;
+}
+
+/** Paths of the editor tabs that are inside `root` (to find their unsaved buffers). */
+export function editorPathsUnder(s: WorkspaceState, root: string): string[] {
+  return openEditorPaths(s).filter((p) => isUnder(p, root));
+}
+
 export function openEditorPaths(s: WorkspaceState): string[] {
   const out: string[] = [];
   for (const session of Object.values(s.sessions)) {
