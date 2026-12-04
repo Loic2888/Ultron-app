@@ -15,6 +15,11 @@ window working on that repo reads at the start of a task and updates at the end:
 Later an agent can read the "what works" files of every repo and turn them into
 reusable skills. Everything stays on this machine.
 
+One more file is shared by every repo: ``<memory>/general/rules.md``, the rules
+Loïc wants followed everywhere (edited on the Memory page). Its text is put in the
+system prompt of every Claude Code window, so it applies from the next window
+(or the next restart of a window) on.
+
 Safety: the only thing a Claude Code window may do *without asking* is read and
 write inside **its own repo's memory folder** (``allows``): the path is resolved
 (symlinks followed) and must stay inside that folder. Anything else still goes to
@@ -55,6 +60,15 @@ SEED_FILES: dict[str, str] = {
     ),
 }
 SEED_DIRS = ("fonctionne", "ne-fonctionne-pas")
+
+GENERAL_DIR = "general"
+GENERAL_FILE = "rules.md"
+MAX_RULES_BYTES = 20_000
+GENERAL_SEED = (
+    "# Règles générales\n\n"
+    "Valables pour tous les repos, dans toutes les fenêtres Claude Code.\n"
+    "Une règle par ligne, courte et impérative.\n\n"
+)
 
 
 def memory_root() -> Path:
@@ -109,6 +123,54 @@ def ensure_repo_memory(repo: str | Path) -> Path:
                 target.write_text(text, "utf-8")
         return directory
     raise OSError("Could not choose a memory folder for this repo")
+
+
+def general_rules_path() -> Path:
+    return memory_root() / GENERAL_DIR / GENERAL_FILE
+
+
+def read_general_rules() -> str:
+    """The shared rules file, created with a short header on first use."""
+    path = general_rules_path()
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(GENERAL_SEED, "utf-8")
+        if path.is_symlink() or path.stat().st_size > MAX_RULES_BYTES * 2:
+            return ""
+        return path.read_text("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def write_general_rules(text: str) -> None:
+    """Replace the shared rules (only the Memory page does this, with the token)."""
+    if len(text.encode("utf-8")) > MAX_RULES_BYTES:
+        raise ValueError(f"The rules are limited to {MAX_RULES_BYTES} bytes.")
+    path = general_rules_path()
+    if path.is_symlink():
+        raise ValueError("The rules file must not be a link.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, "utf-8")
+    os.replace(tmp, path)
+
+
+def general_prompt() -> str:
+    """The rules every Claude Code window must follow, whatever the repo."""
+    body = read_general_rules().strip()
+    path = general_rules_path()
+    return (
+        "RÈGLES GÉNÉRALES DE LOÏC (valables pour TOUS les repos, à suivre en "
+        "permanence ; en cas de conflit avec une autre consigne de mémoire, ces "
+        "règles l'emportent) :\n"
+        f"{body}\n"
+        "---\n"
+        f"Ces règles sont dans {path}. Quand Loïc te corrige ou te dit de ne plus "
+        "faire quelque chose, propose-lui d'en faire une règle générale : écris-la "
+        "dans ce fichier (une ligne courte et impérative) ; il valide par "
+        "Accepter/Refuser. Ne modifie ce fichier que pour cela."
+    )
 
 
 def prompt_for(directory: Path) -> str:
@@ -271,6 +333,28 @@ def create_repo_memory_router() -> APIRouter:
     from openjarvis.server.workspace_routes import guard
 
     router = APIRouter(tags=["memory"])
+
+    @router.get("/v1/memory/general")
+    async def get_general(request: Request) -> dict[str, Any]:
+        guard(request)
+        return {"text": read_general_rules(), "max_bytes": MAX_RULES_BYTES}
+
+    @router.put("/v1/memory/general")
+    async def put_general(request: Request) -> dict[str, Any]:
+        guard(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON") from None
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str):
+            raise HTTPException(status_code=400, detail="`text` must be a string")
+        try:
+            write_general_rules(text)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from None
+        journal.log("memory", f"General rules saved ({len(text)} characters)")
+        return {"ok": True}
 
     @router.get("/v1/memory/repos")
     async def get_repos(request: Request) -> dict[str, Any]:

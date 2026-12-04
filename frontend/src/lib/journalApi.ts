@@ -102,6 +102,17 @@ export const fetchRepoMemoryFile = (slug: string, name: string) =>
     `/v1/memory/repos/${encodeURIComponent(slug)}/files/${name.split('/').map(encodeURIComponent).join('/')}`,
   ).then((r) => r.text);
 
+/** The rules shared by every repo (put in every Claude Code window's prompt). */
+export const fetchGeneralRules = () =>
+  call<{ text: string; max_bytes: number }>('/v1/memory/general');
+
+export const saveGeneralRules = (text: string) =>
+  call<{ ok: boolean }>('/v1/memory/general', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+
 export interface JournalInfo {
   journal_dir: string;
   memory_dir: string;

@@ -429,6 +429,9 @@ class Session:
                     "--add-dir",
                     shots,
                 ]
+        if self.kind == "code":
+            # Rules Loïc wants everywhere, read at every window start.
+            cmd += ["--append-system-prompt", repo_memory.general_prompt()]
         if self.kind == "code" and self.memory_dir is not None:
             cmd += [
                 "--append-system-prompt",

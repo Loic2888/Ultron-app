@@ -150,3 +150,24 @@ class TestAgentMemory:
         monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
         rm.ensure_agent_memory("jason-bourne")
         assert rm.list_repos() == []
+
+
+def test_general_rules_are_seeded_saved_and_put_in_the_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr(rm, "memory_root", lambda: tmp_path / "memory")
+    assert "Règles générales" in rm.read_general_rules()
+    rm.write_general_rules("# Règles\n- Ne jamais pousser sur main\n")
+    prompt = rm.general_prompt()
+    assert "Ne jamais pousser sur main" in prompt
+    assert str(rm.general_rules_path()) in prompt
+    with pytest.raises(ValueError):
+        rm.write_general_rules("x" * (rm.MAX_RULES_BYTES + 1))
+
+
+def test_general_folder_is_not_listed_as_a_repo(tmp_path, monkeypatch):
+    monkeypatch.setattr(rm, "memory_root", lambda: tmp_path / "memory")
+    rm.read_general_rules()
+    assert rm.list_repos() == []
+    # an agent window may not write the shared rules without asking
+    assert not rm.allows(
+        "Write", {"file_path": str(rm.general_rules_path())}, tmp_path / "other"
+    )
