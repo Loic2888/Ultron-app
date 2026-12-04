@@ -416,6 +416,8 @@ class Session:
         if self.kind == "code":
             # Rule imposed in code: only the gandalf agent opens pull requests.
             cmd += ["--settings", json.dumps(pr_gate_settings())]
+            # Greyed next-prompt suggestion after each turn (`prompt_suggestion`).
+            cmd += ["--prompt-suggestions", "true"]
             # Headless browser, only when turned on in Settings (see browser_mcp).
             if self.config_dir is None:
                 self.config_dir = tempfile.mkdtemp(prefix="jarvis-mcp-")

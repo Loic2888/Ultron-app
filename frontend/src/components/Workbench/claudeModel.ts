@@ -33,6 +33,8 @@ export interface ChatModel {
   /** Slash commands and sub-agent types announced by Claude Code at start. */
   commands: string[];
   agentTypes: string[];
+  /** Next prompt predicted by Claude Code after a turn (shown greyed in the composer). */
+  suggestion: string;
   /** Last event number applied: where to resume the stream after a drop. */
   lastSeq: number;
   /** Messages already built from partial events (their final copy is skipped). */
@@ -50,6 +52,7 @@ export const emptyChat = (): ChatModel => ({
   model: null,
   commands: [],
   agentTypes: [],
+  suggestion: '',
   lastSeq: -1,
   streamed: {},
   current: null,
@@ -210,6 +213,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
         return {
           ...m,
           busy: true,
+          suggestion: '',
           items: [...m.items, { kind: 'user', id: `u${event.seq}`, text: str(event.text), images: imageUrls(event.images) }],
         };
       case 'approval': {
@@ -244,6 +248,10 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
       default:
         return m;
     }
+  }
+
+  if (type === 'prompt_suggestion') {
+    return { ...m, suggestion: str(event.suggestion).trim() };
   }
 
   if (type === 'system') {
