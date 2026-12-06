@@ -62,6 +62,8 @@ export default function ClaudeChat({
 
   const ready = chat.status === 'ready';
   const busy = model.busy;
+  // Greyed prediction of the next prompt: Tab fills it in (the user still presses Enter).
+  const suggestion = !jarvis && ready && !busy && model.approvals.length === 0 ? model.suggestion : '';
   const canSend = ready && !busy && !chat.sending && (draft.trim().length > 0 || images.length > 0);
 
   const submit = async () => {
@@ -217,13 +219,18 @@ export default function ClaudeChat({
           className="metal-well w-full resize-none rounded-md px-3 py-2 text-sm"
           style={{ color: 'var(--color-text)', minHeight: 40, maxHeight: 200 }}
           rows={Math.min(8, Math.max(1, draft.split('\n').length))}
-          placeholder={ready ? `${jarvis ? 'Ask Ultron' : 'Message Claude Code'}…  (Enter to send, Shift+Enter for a new line)` : 'Connecting…'}
+          placeholder={suggestion ? `${suggestion}   (Tab to use)` : ready ? `${jarvis ? 'Ask Ultron' : 'Message Claude Code'}…  (Enter to send, Shift+Enter for a new line)` : 'Connecting…'}
           aria-label={jarvis ? 'Message to Ultron' : 'Message to Claude Code'}
           value={draft}
           disabled={!ready}
           onChange={(e) => setDraft(e.target.value)}
           onPaste={onPaste}
           onKeyDown={(e) => {
+            if (e.key === 'Tab' && !e.shiftKey && suggestion && draft === '') {
+              e.preventDefault();
+              setDraft(suggestion);
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submit();
