@@ -254,6 +254,13 @@ describe('what the composer bar shows', () => {
     expect(again.commands).toEqual(['compact', 'context']);
   });
 
+  it('keeps the predicted next prompt until the user sends a message', () => {
+    const m = run([ev({ type: 'prompt_suggestion', suggestion: '  Write the /logout endpoint ' })]);
+    expect(m.suggestion).toBe('Write the /logout endpoint');
+    const sent = reduceEvent(m, ev({ type: 'jarvis', kind: 'user_message', text: 'ok' }));
+    expect(sent.suggestion).toBe('');
+  });
+
   it('counts sub-agents that are still working', () => {
     const tool = (id: string, name: string, done: boolean): Block => ({
       kind: 'tool',

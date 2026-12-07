@@ -390,7 +390,7 @@ destructives ») et les listes de l'utilisateur (commandes, suppressions). Une
 règle ne s'applique qu'à **une commande simple** (pas de `;` `&&` `|` `$()` hors
 guillemets) ; `git push` jamais vers main/master ni avec `--force` ; une
 suppression n'est acceptée que si elle est écrite mot pour mot dans la liste.
-Règles partagées entre fenêtres (localStorage `jarvis.customRules`, poussées aux
+**Suggestion de la suite** : les fenêtres `code` sont lancées avec `--prompt-suggestions true` ; `claude` envoie un évènement `prompt_suggestion` après quelques tours (jamais au 1er message), affiché en grisé dans la zone de saisie, Tab la reprend, Entrée envoie ce qui est tapé. Règles partagées entre fenêtres (localStorage `jarvis.customRules`, poussées aux
 fenêtres Custom ouvertes), tout est décoché par défaut, chaque acceptation
 automatique est journalisée (catégorie `rules`). Vérifié avec un vrai `claude`.
 
