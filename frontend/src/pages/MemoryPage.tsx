@@ -44,14 +44,13 @@ function GeneralRules() {
     };
   }, []);
 
-  if (error) {
-    return (
+  if (saved === null) {
+    return error ? (
       <div className="text-center py-12" style={{ color: 'var(--color-error)' }}>
         {error}
       </div>
-    );
+    ) : null;
   }
-  if (saved === null) return null;
 
   const dirty = text !== saved;
   const bytes = new TextEncoder().encode(text).length;
@@ -71,8 +70,8 @@ function GeneralRules() {
     <div className="flex flex-col gap-3">
       <p className="text-sm max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
         These rules apply to every repo. They are added to the instructions of each Claude Code window when it starts, so
-        windows already open pick them up the next time they restart (a new window, or after 10 minutes of inactivity). When you
-        correct Claude Code, it will offer to write the correction here; you accept or refuse.
+        a conversation freezes them at its first message, so a change reaches new conversations (or an older one after /compact).
+        When you correct Claude Code, it will offer to write the correction here; you accept or refuse.
       </p>
       <textarea
         aria-label="General rules"
@@ -107,6 +106,7 @@ function GeneralRules() {
           {bytes} / {max} bytes
         </span>
         {state === 'saved' && !dirty && <span style={{ color: '#22c55e' }}>Saved</span>}
+        {error && <span style={{ color: 'var(--color-error)' }}>{error}</span>}
       </div>
     </div>
   );

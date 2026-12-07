@@ -17,8 +17,9 @@ reusable skills. Everything stays on this machine.
 
 One more file is shared by every repo: ``<memory>/general/rules.md``, the rules
 Loïc wants followed everywhere (edited on the Memory page). Its text is put in the
-system prompt of every Claude Code window, so it applies from the next window
-(or the next restart of a window) on.
+system prompt of every Claude Code window. ``claude`` freezes that prompt at the
+first turn of a conversation (and keeps it on ``--resume``), so a changed rule
+reaches new conversations, or an old one after ``/compact``.
 
 Safety: the only thing a Claude Code window may do *without asking* is read and
 write inside **its own repo's memory folder** (``allows``): the path is resolved
@@ -102,6 +103,8 @@ def ensure_repo_memory(repo: str | Path) -> Path:
     repo_path = str(Path(repo).resolve())
     root = memory_root()
     base = _slug(Path(repo_path).name)
+    if base == GENERAL_DIR:  # that folder holds the shared rules, never a repo
+        base = f"{base}-repo"
     suffix = hashlib.sha256(repo_path.encode()).hexdigest()[:6]
     for name in (base, f"{base}-{suffix}"):
         directory = root / name
@@ -125,6 +128,10 @@ def ensure_repo_memory(repo: str | Path) -> Path:
     raise OSError("Could not choose a memory folder for this repo")
 
 
+class LinkError(ValueError):
+    """The shared rules file is a symbolic link: refused."""
+
+
 def general_rules_path() -> Path:
     return memory_root() / GENERAL_DIR / GENERAL_FILE
 
@@ -133,10 +140,12 @@ def read_general_rules() -> str:
     """The shared rules file, created with a short header on first use."""
     path = general_rules_path()
     try:
+        if path.is_symlink():
+            return ""
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(GENERAL_SEED, "utf-8")
-        if path.is_symlink() or path.stat().st_size > MAX_RULES_BYTES * 2:
+        if path.stat().st_size > MAX_RULES_BYTES * 2:
             return ""
         return path.read_text("utf-8", errors="replace")
     except OSError:
@@ -149,7 +158,7 @@ def write_general_rules(text: str) -> None:
         raise ValueError(f"The rules are limited to {MAX_RULES_BYTES} bytes.")
     path = general_rules_path()
     if path.is_symlink():
-        raise ValueError("The rules file must not be a link.")
+        raise LinkError("The rules file must not be a link.")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text, "utf-8")
@@ -351,6 +360,8 @@ def create_repo_memory_router() -> APIRouter:
             raise HTTPException(status_code=400, detail="`text` must be a string")
         try:
             write_general_rules(text)
+        except LinkError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from None
         journal.log("memory", f"General rules saved ({len(text)} characters)")

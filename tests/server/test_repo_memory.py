@@ -171,3 +171,25 @@ def test_general_folder_is_not_listed_as_a_repo(tmp_path, monkeypatch):
     assert not rm.allows(
         "Write", {"file_path": str(rm.general_rules_path())}, tmp_path / "other"
     )
+
+
+def test_a_repo_named_general_never_takes_the_rules_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(rm, "memory_root", lambda: tmp_path / "memory")
+    repo = tmp_path / "general"
+    repo.mkdir()
+    folder = rm.ensure_repo_memory(repo)
+    assert folder.name != rm.GENERAL_DIR
+
+
+def test_rules_file_that_is_a_link_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(rm, "memory_root", lambda: tmp_path / "memory")
+    rm.read_general_rules()
+    target = tmp_path / "elsewhere.md"
+    target.write_text("x")
+    path = rm.general_rules_path()
+    path.unlink()
+    path.symlink_to(target)
+    assert rm.read_general_rules() == ""
+    with pytest.raises(rm.LinkError):
+        rm.write_general_rules("y")
+    assert target.read_text() == "x"
