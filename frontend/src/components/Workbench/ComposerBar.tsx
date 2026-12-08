@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { Effort, PermissionMode } from '../../lib/claudeApi';
 import { type AgentRun, type ChatModel, agentRuns, elapsedLabel, prettyModel, runningAgents } from './claudeModel';
+import { fetchRunningAgents } from '../../lib/agentLimitsApi';
 import { activeRuleCount } from './customRules';
 import RulesDialog from './RulesDialog';
 import { useClaude } from './claudeStore';
@@ -259,7 +260,27 @@ export default function ComposerBar({
   }, []);
 
   const frozen = busy || locked;
-  const agents = runningAgents(model);
+  // Hooks know every sub-agent of this conversation, even ones started in the background.
+  const [hookAgents, setHookAgents] = useState(0);
+  const sessionId = model.claudeSessionId;
+  useEffect(() => {
+    if (!sessionId) {
+      setHookAgents(0);
+      return;
+    }
+    let alive = true;
+    const load = () =>
+      fetchRunningAgents()
+        .then((r) => alive && setHookAgents(r.agents.filter((a) => a.session === sessionId).length))
+        .catch(() => undefined);
+    void load();
+    const t = setInterval(() => void load(), 3000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [sessionId]);
+  const agents = Math.max(runningAgents(model), hookAgents);
   const modeInfo = MODES.find((m) => m.value === mode);
   const modelLabel = prettyModel(model.model) || MODELS.find((m) => m.value === modelChoice)?.label || 'Model';
   const ruleCount = activeRuleCount(rules);

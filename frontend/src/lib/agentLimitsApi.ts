@@ -8,6 +8,8 @@ export interface AgentLimits {
 
 export interface RunningAgent {
   id: string;
+  /** Claude session (conversation) that started it. */
+  session: string;
   type: string;
   description: string;
   cwd: string;

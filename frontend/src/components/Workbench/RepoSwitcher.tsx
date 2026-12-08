@@ -27,6 +27,7 @@ export function RepoSwitcher() {
   const repoChats = (repoPath: string): string[] =>
     (sessions[repoPath]?.tabs ?? []).filter((t) => t.kind === 'claude' && t.chat).map((t) => t.chat as string);
   const workingIn = (repoPath: string) => repoChats(repoPath).some((k) => chatStates[k]?.model.busy);
+  const waitingFor = (repoPath: string) => repoChats(repoPath).some((k) => (chatStates[k]?.model.approvals.length ?? 0) > 0);
   const workingKey = repos.map((r) => (workingIn(r.path) ? '1' : '0')).join('');
   const prevWorking = useRef<Record<string, boolean>>({});
   // A repo that was working and stopped while it was not on screen: tell the user.
@@ -129,7 +130,15 @@ export function RepoSwitcher() {
                 <span className="max-w-[65%] shrink-0 truncate" style={{ fontWeight: isActive ? 600 : 400 }}>
                   {r.name}
                 </span>
-                {workingIn(r.path) ? (
+                {waitingFor(r.path) ? (
+                  <span
+                    role="status"
+                    aria-label="Claude is waiting for you"
+                    title="Claude is waiting for your answer"
+                    className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
+                    style={{ background: '#ef4444', boxShadow: '0 0 6px #ef4444' }}
+                  />
+                ) : workingIn(r.path) ? (
                   <span
                     role="status"
                     aria-label="Claude is working"
