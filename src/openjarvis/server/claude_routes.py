@@ -431,10 +431,15 @@ class Session:
                     "--add-dir",
                     shots,
                 ]
+        if self.kind == "code":
+            # `claude` keeps only the LAST --append-system-prompt: one option only.
+            # The general rules (every repo) come first, then this repo's memory.
+            parts = [repo_memory.general_prompt()]
+            if self.memory_dir is not None:
+                parts.append(repo_memory.prompt_for(self.memory_dir))
+            cmd += ["--append-system-prompt", "\n\n".join(parts)]
         if self.kind == "code" and self.memory_dir is not None:
             cmd += [
-                "--append-system-prompt",
-                repo_memory.prompt_for(self.memory_dir),
                 "--add-dir",
                 str(self.memory_dir),
                 # Where the specialist agents keep their own notes.

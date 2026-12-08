@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, FileEdit, FileText, FolderOpen, TriangleAlert } from 'lucide-react';
+import { Check, FileEdit, FileText, FolderOpen, Save, TriangleAlert } from 'lucide-react';
 
 import {
   TASK_PERIODS,
+  fetchGeneralRules,
   fetchMemory,
   fetchRepoMemories,
   fetchRepoMemoryFile,
   formatStamp,
   repoName,
+  saveGeneralRules,
   type MemoryItem,
   type RepoMemory,
 } from '../lib/journalApi';
@@ -18,6 +20,97 @@ const FILE_LABELS: Record<string, string> = {
   'fonctionne.md': 'Ce qui fonctionne',
   'ne-fonctionne-pas.md': 'Ce qui ne fonctionne pas',
 };
+
+/** Rules for every repo: put in the prompt of each Claude Code window when it starts. */
+function GeneralRules() {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [max, setMax] = useState(20000);
+  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  useEffect(() => {
+    let alive = true;
+    fetchGeneralRules()
+      .then((r) => {
+        if (!alive) return;
+        setSaved(r.text);
+        setText(r.text);
+        setMax(r.max_bytes);
+      })
+      .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (saved === null) {
+    return error ? (
+      <div className="text-center py-12" style={{ color: 'var(--color-error)' }}>
+        {error}
+      </div>
+    ) : null;
+  }
+
+  const dirty = text !== saved;
+  const bytes = new TextEncoder().encode(text).length;
+  const save = async () => {
+    setState('saving');
+    try {
+      await saveGeneralRules(text);
+      setSaved(text);
+      setState('saved');
+      setError(null);
+    } catch (e) {
+      setState('idle');
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
+        These rules apply to every repo. They are added to the instructions of each Claude Code window when it starts, so
+        a conversation freezes them at its first message, so a change reaches new conversations (or an older one after /compact).
+        When you correct Claude Code, it will offer to write the correction here; you accept or refuse.
+      </p>
+      <textarea
+        aria-label="General rules"
+        className="rounded-xl p-4 text-sm font-mono w-full"
+        style={{
+          background: 'var(--color-surface)',
+          border: '1px solid var(--color-border)',
+          color: 'var(--color-text)',
+          minHeight: 320,
+        }}
+        value={text}
+        spellCheck={false}
+        onChange={(e) => {
+          setText(e.target.value);
+          setState('idle');
+        }}
+      />
+      <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+        <button
+          className="px-3 py-1.5 rounded-md text-xs cursor-pointer inline-flex items-center gap-1.5"
+          style={{
+            background: 'var(--color-accent)',
+            color: 'var(--color-bg)',
+            opacity: dirty && bytes <= max && state !== 'saving' ? 1 : 0.5,
+          }}
+          disabled={!dirty || bytes > max || state === 'saving'}
+          onClick={() => void save()}
+        >
+          <Save size={12} /> Save
+        </button>
+        <span>
+          {bytes} / {max} bytes
+        </span>
+        {state === 'saved' && !dirty && <span style={{ color: '#22c55e' }}>Saved</span>}
+        {error && <span style={{ color: 'var(--color-error)' }}>{error}</span>}
+      </div>
+    </div>
+  );
+}
 
 /** One folder per repo, kept by the Claude Code windows: notes, what works, what does not. */
 function RepoFolders() {
@@ -273,7 +366,7 @@ function TaskHistory() {
 
 /** Memory: the notes each repo keeps, and the history of what the windows did. */
 export function MemoryPage() {
-  const [tab, setTab] = useState<'folders' | 'history'>('folders');
+  const [tab, setTab] = useState<'general' | 'folders' | 'history'>('general');
   const tabStyle = (active: boolean) => ({
     color: active ? 'var(--color-text)' : 'var(--color-text-tertiary)',
     borderBottom: `2px solid ${active ? 'var(--color-accent)' : 'transparent'}`,
@@ -286,10 +379,13 @@ export function MemoryPage() {
             Memory
           </h1>
           <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-            Each repo has its own memory folder: every Claude Code window reads it before working and writes in it what works and
+            General rules apply to every repo. Each repo also has its own memory folder: every Claude Code window reads it before working and writes in it what works and
             what does not. Later, an agent can turn what works into skills.
           </p>
           <div className="flex gap-5 mt-4 text-sm">
+            <button className="pb-1 cursor-pointer" style={tabStyle(tab === 'general')} onClick={() => setTab('general')}>
+              General rules
+            </button>
             <button className="pb-1 cursor-pointer" style={tabStyle(tab === 'folders')} onClick={() => setTab('folders')}>
               Repo folders
             </button>
@@ -299,7 +395,7 @@ export function MemoryPage() {
           </div>
         </header>
         <div className="flex-1 overflow-y-auto pr-1 flex flex-col">
-          {tab === 'folders' ? <RepoFolders /> : <TaskHistory />}
+          {tab === 'general' ? <GeneralRules /> : tab === 'folders' ? <RepoFolders /> : <TaskHistory />}
         </div>
       </div>
     </div>

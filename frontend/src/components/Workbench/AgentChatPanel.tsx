@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Hourglass, TriangleAlert, Wrench } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Hourglass, TriangleAlert, Wrench } from 'lucide-react';
 
 import { groupThreads, type AgentThread } from '../../lib/agentChat';
 import { TASK_PERIODS, fetchAgentChat, formatStamp, repoName, type AgentChatItem } from '../../lib/journalApi';
 
 const WINDOW = 'Claude Code';
+export const THREADS_PER_PAGE = 10;
 
 function Bubble({ m, agent }: { m: AgentChatItem; agent: string }) {
   const fromWindow = m.from === WINDOW;
@@ -74,6 +75,7 @@ export function AgentChatPanel() {
   const [error, setError] = useState<string | null>(null);
   const [days, setDays] = useState(7);
   const [repo, setRepo] = useState('');
+  const [page, setPage] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -99,6 +101,39 @@ export function AgentChatPanel() {
   const repos = useMemo(() => [...new Set(items.map((i) => i.repo))], [items]);
   const threads = useMemo(() => groupThreads(items.filter((i) => !repo || i.repo === repo)), [items, repo]);
 
+  const pageCount = Math.max(1, Math.ceil(threads.length / THREADS_PER_PAGE));
+  const current = Math.min(page, pageCount - 1);
+  const shown = threads.slice(current * THREADS_PER_PAGE, (current + 1) * THREADS_PER_PAGE);
+
+  const pager = (
+    <div
+      className="flex items-center justify-center gap-3 text-xs"
+      style={{ color: 'var(--color-text-tertiary)' }}
+    >
+      <button
+        aria-label="Previous page"
+        disabled={current === 0}
+        onClick={() => setPage(current - 1)}
+        className="p-1 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-default"
+        style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}
+      >
+        <ChevronLeft size={14} />
+      </button>
+      <span>
+        Page {current + 1} / {pageCount} · {threads.length} exchanges
+      </span>
+      <button
+        aria-label="Next page"
+        disabled={current >= pageCount - 1}
+        onClick={() => setPage(current + 1)}
+        className="p-1 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-default"
+        style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}
+      >
+        <ChevronRight size={14} />
+      </button>
+    </div>
+  );
+
   const chip = (active: boolean) => ({
     background: active ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
     color: active ? 'var(--color-bg)' : 'var(--color-text-secondary)',
@@ -113,7 +148,10 @@ export function AgentChatPanel() {
           <select
             aria-label="Period"
             value={days}
-            onChange={(e) => setDays(Number(e.target.value))}
+            onChange={(e) => {
+              setDays(Number(e.target.value));
+              setPage(0);
+            }}
             className="rounded-lg px-2 py-1 text-xs"
             style={{
               background: 'var(--color-bg-secondary)',
@@ -128,7 +166,10 @@ export function AgentChatPanel() {
             ))}
           </select>
         </label>
-        <button className="px-3 py-1 rounded-full cursor-pointer" style={chip(!repo)} onClick={() => setRepo('')}>
+        <button className="px-3 py-1 rounded-full cursor-pointer" style={chip(!repo)} onClick={() => {
+            setRepo('');
+            setPage(0);
+          }}>
           All repos
         </button>
         {repos.map((r) => (
@@ -137,7 +178,10 @@ export function AgentChatPanel() {
             title={r}
             className="px-3 py-1 rounded-full cursor-pointer"
             style={chip(repo === r)}
-            onClick={() => setRepo(r)}
+            onClick={() => {
+              setRepo(r);
+              setPage(0);
+            }}
           >
             {repoName(r)}
           </button>
@@ -155,9 +199,11 @@ export function AgentChatPanel() {
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          {threads.map((t) => (
+          {pageCount > 1 && pager}
+          {shown.map((t) => (
             <Thread key={t.key} t={t} />
           ))}
+          {pageCount > 1 && pager}
         </div>
       )}
     </div>

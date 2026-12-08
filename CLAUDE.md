@@ -358,6 +358,8 @@ fraîche par **une mini-requête `claude`** (`probe_usage`, modèle `haiku`, san
 outil, au plus toutes les 10 min) car `rate_limit_event` n'arrive qu'avec une
 requête. Pas d'appel au jeton OAuth.
 
+**Règles générales** (`repo_memory.py`, onglet Memory → General rules) : `~/.openjarvis/memory/general/rules.md`, modifiable dans la page (`GET/PUT /v1/memory/general`, 20 Ko max) ; son texte est ajouté au prompt système de chaque fenêtre Claude Code (un **seul** `--append-system-prompt`, `claude` ne garde que le dernier : règles générales puis mémoire du repo), donc valable pour tous les repos ; `claude` fige ce prompt au 1er message d'une conversation (aussi sur `--resume`) : une règle modifiée atteint les nouvelles conversations, ou une ancienne après `/compact`. Une fenêtre ne peut pas l'écrire sans Accepter/Refuser (hors dossier mémoire du repo) ; elle propose d'y ajouter une règle quand Loïc la corrige. Limite : en mode `auto`, ce que `claude` accepte seul n'est pas interceptable.
+
 **Mémoire par repo** (`server/repo_memory.py`) : un dossier par repo dans
 `~/.openjarvis/memory/<repo>/` (`notes.md`, `fonctionne.md`, `ne-fonctionne-pas.md`,
 `repo.json`), créé à l'ouverture de la première fenêtre Claude Code du repo. Chaque

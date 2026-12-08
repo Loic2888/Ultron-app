@@ -675,7 +675,14 @@ class TestRepoMemory:
         assert os.path.isfile(os.path.join(mem, "INDEX.md"))
         assert os.path.isdir(os.path.join(mem, "fonctionne"))
         assert os.path.isdir(os.path.join(mem, "ne-fonctionne-pas"))
-        assert mem in argv[argv.index("--append-system-prompt") + 1]
+        # `claude` keeps only the last --append-system-prompt: there must be one,
+        # holding both the shared rules and this repo's memory folder.
+        prompts = [
+            argv[i + 1] for i, a in enumerate(argv) if a == "--append-system-prompt"
+        ]
+        assert len(prompts) == 1
+        assert prompts[0].startswith("RÈGLES GÉNÉRALES")
+        assert mem in prompts[0]
 
     def test_own_memory_files_are_allowed_without_asking(self, home, fake_claude, api):
         from openjarvis.server import repo_memory
