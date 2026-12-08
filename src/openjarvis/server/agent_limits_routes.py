@@ -39,6 +39,7 @@ def running_agents(now: float | None = None) -> list[dict[str, Any]]:
         rows.append(
             {
                 "id": entry.get("id", ""),
+                "session": entry.get("session", ""),
                 "type": entry.get("type", ""),
                 "description": entry.get("description", ""),
                 "cwd": entry.get("cwd", ""),
