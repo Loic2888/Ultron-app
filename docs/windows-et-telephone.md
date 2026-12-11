@@ -52,10 +52,9 @@ Autres façons :
   *Installer ce site en tant qu'application*. L'icône « Jarvis » s'ouvre alors
   directement sur l'espace de travail.
 
-> Le dossier `frontend/src-tauri` est le bureau **d'origine** d'OpenJarvis : il
-> démarre son propre serveur (uv, ollama) et vérifie les mises à jour sur le
-> dépôt d'origine. Il n'est **pas utilisé** ici. Une coque Tauri minimale reste
-> possible plus tard si la fenêtre Edge ne suffit pas.
+> Le bureau Tauri d'origine (`frontend/src-tauri`) a été **supprimé** : il démarrait son propre
+> serveur et clonait le dépôt d'origine. Une coque Tauri minimale reste possible plus tard
+> si la fenêtre Edge ne suffit pas.
 
 ## 2. Jarvis depuis le téléphone (Telegram)
 

@@ -95,15 +95,15 @@ pilote l'ensemble — y compris depuis un téléphone.
 ## Stack
 
 Python 3.11+ (`src/openjarvis`, serveur FastAPI) · Rust/PyO3 (`rust/`, module
-`openjarvis_rust`) · React 19 + Vite + Tailwind 4 + zustand (`frontend/`) · Tauri
-(`frontend/src-tauri`) · `uv` · pytest · ruff · vitest.
+`openjarvis_rust`) · React 19 + Vite + Tailwind 4 + zustand (`frontend/`) ·
+`uv` · pytest · ruff · vitest.
 
 ## Structure
 
 ```
 src/openjarvis/   cœur Python : agents/, engine/, tools/, connectors/, server/, core/
 rust/             extension PyO3 (openjarvis_rust)
-frontend/         UI React (pages/, components/, lib/) ; src-tauri/ = bureau
+frontend/         UI React (pages/, components/, lib/) 
 tests/            miroir de src/
 docs/  deploy/  scripts/  configs/  desktop/
 ```
@@ -260,10 +260,9 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    que Tauri ; commande `jarvis desktop` (`cli/desktop_cmd.py`) : le serveur
    seul sert l'interface construite (sans Node) et ouvre la fenêtre ; lanceur
    `scripts/windows/jarvis.cmd` **non testé sous Windows**.
-   Le dossier `frontend/src-tauri` est le bureau **d'origine** (démarre son
-   propre serveur ; au premier lancement il clone aussi le dépôt d'origine
-   `open-jarvis/OpenJarvis`) : **ne pas l'utiliser** sans le retravailler. Le
-   vérificateur de mises à jour (plugin `updater`, `UpdateChecker`) en a été retiré. Guide : `docs/windows-et-telephone.md`.
+   Le bureau Tauri d'origine (`frontend/src-tauri`) a été **supprimé** (il clonait le dépôt
+   d'origine et vérifiait ses mises à jour) ; reste du code côté front qui appelle l'API
+   Tauri (`isTauri()`, `@tauri-apps/api`), inactif dans la fenêtre Edge. Guide : `docs/windows-et-telephone.md`.
 
 **Actions sur l'arborescence** (`workspace_routes.py`, `FileTree.tsx`, `lib/fileActions.ts`) :
 clic droit (nouveau fichier / dossier, copier, coller, copier le chemin, rafraîchir), Ctrl+C / Ctrl+V

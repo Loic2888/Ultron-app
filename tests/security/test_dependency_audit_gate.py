@@ -283,7 +283,7 @@ def test_rust_config_denies_yanked_unsound_and_unknown_sources():
 
 
 def test_exception_is_limited_to_its_lockfile():
-    entry = exception(lockfile="frontend/src-tauri/Cargo.lock")
+    entry = exception(lockfile="uv.lock")
     assert (
         gate.scoped_exceptions(
             [entry], [{"name": "example", "version": "1.2.3"}], "rust/Cargo.lock"
@@ -293,9 +293,7 @@ def test_exception_is_limited_to_its_lockfile():
 
 
 def test_cargo_exception_is_rendered_only_after_validation(tmp_path):
-    entry = exception(
-        lockfile="frontend/src-tauri/Cargo.lock", advisories=["RUSTSEC-2024-0429"]
-    )
+    entry = exception(lockfile="rust/Cargo.lock", advisories=["RUSTSEC-2024-0429"])
     policy = gate.read_policy(policy_file(tmp_path, [entry]), TODAY)
     config = gate.tomllib.loads(gate.cargo_config(policy))
     assert config["advisories"]["ignore"][0]["id"] == "RUSTSEC-2024-0429"
