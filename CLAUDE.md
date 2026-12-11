@@ -251,7 +251,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `OPENULTRON_PHONE_BOT_TOKEN` et `OPENULTRON_PHONE_OWNER_ID` (anciens noms
    `OPENJARVIS_PHONE_*` acceptés en repli ; les deux préfixes sont retirés des
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
-   Jarvis dédiée ; approbations par boutons ; plafonds : 40 messages/h, 2000
+   Jarvis dédiée (modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) ; approbations par boutons ; plafonds : 40 messages/h, 2000
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**

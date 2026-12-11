@@ -37,7 +37,9 @@ for line in sys.stdin:
     if msg.get("type") != "user":
         continue
     text = msg["message"]["content"]
-    out({{"type": "system", "subtype": "init", "session_id": "99999999-aaaa-bbbb-cccc-000000000000"}})
+    argv = sys.argv
+    model = argv[argv.index("--model") + 1] if "--model" in argv else "default-model"
+    out({{"type": "system", "subtype": "init", "session_id": "99999999-aaaa-bbbb-cccc-000000000000", "model": model}})
     out({{"type": "rate_limit_event", "rate_limit_info": {{"unifiedWindows": {{
         "five_hour": {{"utilization": float(os.environ.get("FAKE_FIVE", "0.1"))}},
         "seven_day": {{"utilization": 0.2}}}}}}}})
@@ -212,6 +214,23 @@ class TestConfig:
             2000,
         )
 
+    def test_the_model_defaults_to_sonnet_5_5_and_can_be_set(self):
+        base = {
+            "OPENULTRON_PHONE_BOT_TOKEN": "t",
+            "OPENULTRON_PHONE_OWNER_ID": "77",
+        }
+        assert pb.PhoneConfig.from_env(base).model == "claude-sonnet-5-5"
+        assert (
+            pb.PhoneConfig.from_env(
+                {**base, "OPENULTRON_PHONE_MODEL": " sonnet "}
+            ).model
+            == "sonnet"
+        )
+        old = {**base, "OPENJARVIS_PHONE_MODEL": "claude-opus-5-5"}
+        assert pb.PhoneConfig.from_env(old).model == "claude-opus-5-5"
+        both = {**old, "OPENULTRON_PHONE_MODEL": "claude-sonnet-5-5"}
+        assert pb.PhoneConfig.from_env(both).model == "claude-sonnet-5-5"
+
     def test_the_old_openjarvis_names_still_work(self):
         cfg = pb.PhoneConfig.from_env(
             {
@@ -357,6 +376,30 @@ class TestOwnerTasks:
             status = fake.sent()[-1]
             assert "Idle" in status and "10%" in status and "20%" in status
             assert "closed" in status and "39" in status
+            await finish(bridge)
+
+        asyncio.run(go())
+
+    def test_the_phone_runs_sonnet_5_5_by_default(self, home, fake_claude):
+        async def go():
+            bridge, fake = make()
+            await bridge.handle_update(msg("hi"))
+            await settle(bridge, fake, lambda: "echo: hi" in fake.sent())
+            assert bridge.session.model == "claude-sonnet-5-5"
+            await bridge.handle_update(msg("/status"))
+            assert "Model: claude-sonnet-5-5." in fake.sent()[-1]
+            await finish(bridge)
+
+        asyncio.run(go())
+
+    def test_the_model_can_be_changed(self, home, fake_claude):
+        async def go():
+            bridge, fake = make(model="claude-haiku-5-5")
+            await bridge.handle_update(msg("hi"))
+            await settle(bridge, fake, lambda: "echo: hi" in fake.sent())
+            assert bridge.session.model == "claude-haiku-5-5"
+            await bridge.handle_update(msg("/status"))
+            assert "Model: claude-haiku-5-5." in fake.sent()[-1]
             await finish(bridge)
 
         asyncio.run(go())

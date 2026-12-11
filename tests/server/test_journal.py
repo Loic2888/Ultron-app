@@ -140,6 +140,7 @@ class TestInfoAndPhoneStatus:
         res = c.get("/v1/phone/status", headers=h)
         assert res.json()["configured"] is True
         assert res.json()["running"] is False
+        assert res.json()["model"] == "claude-sonnet-5-5"
         assert "SECRET" not in res.text and "424242" not in res.text
 
 
