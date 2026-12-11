@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, Routes, Route, useLocation } from 'react-router';
 import { JarvisBridge } from './components/Workbench/JarvisBridge';
 import { Shell } from './components/Workbench/Shell';
@@ -11,10 +11,9 @@ import { DataSourcesPage } from './pages/DataSourcesPage';
 import { LogsPage } from './pages/LogsPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { CommandPalette } from './components/CommandPalette';
-import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
-import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
+import { fetchModels, fetchServerInfo, fetchSavings } from './lib/api';
 import { runPresence } from './lib/presence';
 
 /** Lets the server know this window is open (a desktop-icon server stops when the last one closes). */
@@ -71,10 +70,6 @@ function Pages() {
 }
 
 export default function App() {
-  const [setupDone, setSetupDone] = useState(!isTauri());
-  const handleSetupReady = useCallback(() => {
-    setSetupDone(true);
-  }, []);
   const setModels = useAppStore((s) => s.setModels);
   const setModelsLoading = useAppStore((s) => s.setModelsLoading);
   const setServerInfo = useAppStore((s) => s.setServerInfo);
@@ -91,38 +86,24 @@ export default function App() {
     else if (settings.theme === 'light') root.classList.add('light');
   }, [settings.theme]);
 
-  // Sync overlay conversations into the main app
-  const importOverlay = useAppStore((s) => s.importOverlayConversation);
   useEffect(() => {
-    if (!isTauri()) return;
-    importOverlay();
-    const interval = setInterval(importOverlay, 5000);
-    return () => clearInterval(interval);
-  }, [importOverlay]);
-
-  // Wait for desktop setup so a startup request cannot clear the models
-  // SetupScreen loaded before handing off to chat.
-  useEffect(() => {
-    if (!setupDone) return;
     let cancelled = false;
     setModelsLoading(true);
     fetchModels()
       .then((m) => {
         if (!cancelled) setModels(m);
       })
-      // Preserve models already loaded by setup if this refresh fails.
       .catch(() => {})
       .finally(() => {
         if (!cancelled) setModelsLoading(false);
       });
     return () => { cancelled = true; };
-  }, [setupDone, setModels, setModelsLoading]);
+  }, [setModels, setModelsLoading]);
 
   // Fetch server info
   useEffect(() => {
-    if (!setupDone) return;
     fetchServerInfo().then(setServerInfo).catch(() => {});
-  }, [setupDone, setServerInfo]);
+  }, [setServerInfo]);
 
   // Poll local savings (display only; nothing is sent anywhere)
   useEffect(() => {
@@ -155,10 +136,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen, toggleSystemPanel]);
 
-
-  if (!setupDone) {
-    return <SetupScreen onReady={handleSetupReady} />;
-  }
 
   return (
     <>
