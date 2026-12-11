@@ -119,7 +119,11 @@ describe('tabs and terminals', () => {
   });
 
   it('can target another open repo, and sends the first prompt', async () => {
-    const out = (await run('new_claude_tab', { repo: A.path, prompt: 'fix the tests' })) as { chat: string };
+    const out = (await run('new_claude_tab', { repo: A.path, prompt: 'fix the tests' })) as {
+      chat: string;
+      session: string | null;
+    };
+    expect(out.session).toBe('s'); // the server's chat id, so the phone relay can follow it
     expect(useWorkspace.getState().activeRepo).toBe(A.path);
     expect(opened).toEqual([out.chat]);
     expect(sent).toEqual([{ key: out.chat, text: 'fix the tests' }]);
@@ -152,8 +156,10 @@ describe('send_prompt and read_chat', () => {
   });
 
   it('sends the message to the chat', async () => {
-    await run('send_prompt', { chat: key, text: 'hello' });
+    const out = (await run('send_prompt', { chat: key, text: 'hello' })) as { session: string; repo: string };
     expect(sent).toEqual([{ key, text: 'hello' }]);
+    expect(out.session).toBe('s');
+    expect(out.repo).toBe(A.path);
   });
 
   it('finds a chat by its title in the active repo', async () => {

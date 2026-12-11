@@ -49,8 +49,13 @@ from typing import Any, Mapping, Optional
 import httpx
 from fastapi import APIRouter, Request
 
-from openjarvis.server import integrations, jarvis_policy
-from openjarvis.server.claude_routes import SessionLimit, make_session, manager_of
+from openjarvis.server import integrations, jarvis_policy, journal
+from openjarvis.server.claude_routes import (
+    EDIT_TOOLS,
+    SessionLimit,
+    make_session,
+    manager_of,
+)
 
 logger = logging.getLogger("openjarvis.phone")
 
@@ -59,6 +64,11 @@ POLL_SECONDS = 25
 MAX_REPLY_CHARS = 3800  # Telegram refuses more than 4096 per message
 MAX_VOICE_SECONDS = 180
 MAX_VOICE_BYTES = 8 * 1024 * 1024
+# A Claude Code window followed for the owner: say it is still working after this
+# long, and never send more than this many characters of one answer (the rest is
+# in the app).
+WINDOW_SLOW_SECONDS = 120.0
+MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
 
 HELP = (
     "Ultron on your phone.\n\n"
@@ -71,6 +81,15 @@ HELP = (
     "/new     start a fresh conversation\n"
     "/help    this text"
 )
+
+
+@dataclass
+class _Turn:
+    """What one Claude Code window did since the owner's last message to it."""
+
+    texts: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    slow: Optional[asyncio.Task] = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +239,7 @@ class PhoneBridge:
         self.timer: Optional[asyncio.Task] = None
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
+        self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
         self.stt: Any = None  # local speech-to-text, loaded on the first voice message
@@ -456,6 +476,11 @@ class PhoneBridge:
         self.pump = asyncio.create_task(self._pump(self.session))
         return self.session
 
+    async def stop_relays(self) -> None:
+        for task in list(self.watchers.values()):
+            task.cancel()
+        self.watchers.clear()
+
     async def _drop_session(self) -> None:
         if self.timer:
             self.timer.cancel()
@@ -484,6 +509,135 @@ class PhoneBridge:
                 )
 
         self.timer = asyncio.create_task(limit())
+
+    # ---- the Claude Code windows started from the phone ---------------------------
+
+    async def follow_window(self, window, repo: str, title: str = "") -> None:
+        """Send the owner every answer of *window* (a Claude Code chat), from now on.
+
+        Called when Ultron opens a window or sends it a prompt. One relay per window,
+        independent of Ultron's own turn: it goes on if Ultron's session is stopped."""
+        task = self.watchers.get(window.id)
+        if task is not None and not task.done():
+            return
+        cursor = window.next_seq
+        for event in reversed(window.events):  # start at the message just sent
+            if event.get("type") == "jarvis" and event.get("kind") == "user_message":
+                cursor = event["seq"]
+                break
+        name = Path(repo or window.cwd).name or str(repo)
+        self.watchers[window.id] = asyncio.create_task(
+            self._relay(window, name, cursor)
+        )
+        journal.log("phone", f"Relais Telegram : fenêtre {name} suivie", repo=repo)
+
+    async def _relay(self, window, name: str, cursor: int) -> None:
+        turn = _Turn()
+        try:
+            while not window.closed:
+                async with window.cond:
+                    start = max(cursor, window.first_seq)
+                    batch = window.events[start - window.first_seq :]
+                    if not batch:
+                        try:
+                            await asyncio.wait_for(window.cond.wait(), 5.0)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
+                for event in batch:
+                    cursor = event["seq"] + 1
+                    await self._on_window_event(window, name, event, turn)
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            logger.exception("phone bridge: window relay failed")
+        finally:
+            if turn.slow:
+                turn.slow.cancel()
+            self.watchers.pop(window.id, None)
+
+    async def _on_window_event(self, window, name: str, event: dict, turn: _Turn):
+        kind = event.get("type")
+        if kind == "jarvis":
+            what = event.get("kind")
+            if what == "user_message":
+                turn.texts.clear()
+                turn.files.clear()
+                if turn.slow:
+                    turn.slow.cancel()
+                turn.slow = asyncio.create_task(self._still_working(name))
+            elif what == "approval":
+                tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
+                await self.say(
+                    f"📂 {name} waits for your approval in the app ({tool}). "
+                    "Answer it on the PC."
+                )
+            elif what == "process_exit" and event.get("during_turn"):
+                await self.say(f"📂 {name}: the window stopped unexpectedly.")
+        elif kind == "assistant" and not event.get("replayed"):
+            for block in (event.get("message") or {}).get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and str(block.get("text", "")).strip():
+                    turn.texts.append(str(block["text"]).strip())
+                elif (
+                    block.get("type") == "tool_use" and block.get("name") in EDIT_TOOLS
+                ):
+                    args = (
+                        block.get("input")
+                        if isinstance(block.get("input"), dict)
+                        else {}
+                    )
+                    path = args.get("file_path") or args.get("notebook_path")
+                    if isinstance(path, str) and path:
+                        rel = self._relative(path, window.cwd)
+                        if rel not in turn.files:
+                            turn.files.append(rel)
+        elif kind == "result":
+            if turn.slow:
+                turn.slow.cancel()
+                turn.slow = None
+            await self._send_window_answer(name, event, turn)
+            turn.texts.clear()
+            turn.files.clear()
+
+    @staticmethod
+    def _relative(path: str, cwd: str) -> str:
+        try:
+            return str(Path(path).resolve().relative_to(Path(cwd).resolve()))
+        except (ValueError, OSError):
+            return Path(path).name
+
+    async def _still_working(self, name: str) -> None:
+        try:
+            await asyncio.sleep(WINDOW_SLOW_SECONDS)
+            await self.say(f"⏳ {name} is still working…")
+        except asyncio.CancelledError:
+            pass
+
+    async def _send_window_answer(self, name: str, event: dict, turn: _Turn) -> None:
+        failed = event.get("is_error") is True
+        answer = event.get("result") if isinstance(event.get("result"), str) else ""
+        answer = answer.strip() or "\n\n".join(turn.texts)
+        if failed and event.get("subtype") == "error_during_execution" and not answer:
+            head, answer = "stopped", "Interrupted."
+        elif failed:
+            head = "error"
+            answer = answer or str(event.get("subtype") or "unknown error")
+        else:
+            head, answer = "done", answer or "(no text)"
+        if len(answer) > MAX_RELAY_CHARS:
+            answer = (
+                answer[:MAX_RELAY_CHARS].rstrip()
+                + "\n… (shortened, the rest is in the app)"
+            )
+        body = f"📂 {name} — {head}\n\n{answer}"
+        if turn.files:
+            shown = ", ".join(turn.files[:8])
+            more = f" (+{len(turn.files) - 8})" if len(turn.files) > 8 else ""
+            body += f"\n\nFiles changed ({len(turn.files)}): {shown}{more}"
+        journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
+        await self.say(body)
 
     # ---- what Ultron says ---------------------------------------------------------
 
@@ -633,6 +787,7 @@ def install_phone_bridge(app: Any, environ: Optional[Mapping[str, str]] = None) 
                 pass
         bridge = state.get("bridge")
         if bridge is not None:
+            await bridge.stop_relays()
             await bridge._drop_session()
         api = state.get("api")
         if api is not None:

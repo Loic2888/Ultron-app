@@ -105,6 +105,14 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 | Fuite du jeton | Retiré de l'environnement des terminaux et de `claude` ; jamais écrit dans les journaux ; en cas de doute, `/revoke` auprès de @BotFather. |
 | Vol du téléphone | La suppression ne fait que déplacer à la corbeille (récupérable) ; `/revoke` coupe l'accès. |
 
+**Fenêtres Claude Code lancées depuis le téléphone** : quand tu demandes à Ultron de travailler
+sur un repo, il ouvre une fenêtre Claude Code dans l'app (il faut un navigateur ouvert sur
+l'app) et le robot te **renvoie la réponse de la fenêtre à la fin de chaque tour** : nom du
+repo, texte, fichiers modifiés. Une ligne « travaille encore » après 2 minutes, une ligne si la
+fenêtre attend une approbation (à donner pour l'instant sur le PC). Les réponses trop longues
+sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : il continue
+même si sa session s'arrête.
+
 Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
 `OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`.
 

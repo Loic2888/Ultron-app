@@ -82,6 +82,10 @@ def _app() -> FastAPI:
     return app
 
 
+async def _async(value):
+    return value
+
+
 class JApi(Api):
     """Like Api, but the client looks like it comes from the loopback address."""
 
@@ -594,6 +598,63 @@ class TestToolEndpoint:
         assert seen["claimed"] == {"claimed": True} and seen["second"] == {
             "claimed": False
         }
+
+    def test_phone_ultron_windows_are_followed_for_the_phone(
+        self, home, fake_jarvis, japi
+    ):
+        a = japi()
+        sid = a.session(home)  # the Ultron session of the phone
+        win = a.session(home, kind="code")
+        followed = []
+
+        class Phone:
+            session = None
+
+            async def follow_window(self, window, repo, title=""):
+                followed.append((window.id, repo, title))
+
+        class Screen:
+            async def call(self, name, args, timeout=None):
+                return {
+                    "ok": True,
+                    "result": {
+                        "chat": "k1",
+                        "session": win,
+                        "title": "Chat 1",
+                        "repo": str(home / "w"),
+                        "prompt_sent": True,
+                    },
+                }
+
+        a.app.state.jarvis_bridge = Screen()
+        phone = Phone()
+        a.app.state.phone_bridge = phone
+        secret = a.secret(sid)
+        # the panel's own Ultron is not the phone's: nothing is followed
+        phone.session = object()
+        out = a.tool(secret, "new_claude_tab", {"prompt": "go"}).json()
+        assert out["ok"] is True and "relay" not in out["result"] and followed == []
+        # the phone's Ultron: its windows are followed
+        phone.session = a.app.state.claude_manager.sessions[sid]
+        out = a.tool(secret, "new_claude_tab", {"prompt": "go"}).json()
+        assert followed == [(win, str(home / "w"), "Chat 1")]
+        assert "phone" in out["result"]["relay"]
+        # a window opened without a message has nothing to follow yet
+        followed.clear()
+        Screen.call = lambda self, name, args, timeout=None: _async(
+            {"ok": True, "result": {"chat": "k1", "session": win, "prompt_sent": False}}
+        )
+        a.tool(secret, "new_claude_tab", {}).json()
+        assert followed == []
+        # an unknown or non-window session id is ignored
+        Screen.call = lambda self, name, args, timeout=None: _async(
+            {
+                "ok": True,
+                "result": {"chat": "k1", "session": "nope", "prompt_sent": True},
+            }
+        )
+        out = a.tool(secret, "send_prompt", {"chat": "k1", "text": "x"}).json()
+        assert out["ok"] is True and followed == []
 
     def test_browser_routes_need_the_token(self, home, fake_jarvis, japi):
         a = japi()
