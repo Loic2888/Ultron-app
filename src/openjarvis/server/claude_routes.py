@@ -67,6 +67,10 @@ MAX_IMAGE_B64 = 7_000_000  # ~5 MB of image once base64-encoded
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_EVENTS = 20_000
 IDLE_STOP_SECONDS = 600.0
+# While `claude` reports background work (a sub-agent, a command running in the
+# background) the window is kept alive; this is the longest silence tolerated
+# before it is stopped anyway, so a stuck task cannot hold a process forever.
+BACKGROUND_STOP_SECONDS = 7200.0
 KEEPALIVE_SECONDS = 15.0
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "custom", "auto")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -299,6 +303,9 @@ class Session:
         self.busy = False
         self.closed = False
         self.last_activity = time.monotonic()
+        # Background work `claude` says is running (sub-agents, background
+        # commands), from its `background_tasks_changed` events.
+        self.bg_tasks: list[dict[str, Any]] = []
         self.cond = asyncio.Condition()
         self.idle_task: Optional[asyncio.Task[None]] = None
         # The turn being answered, for the memory: prompt, files, tools.
@@ -505,6 +512,7 @@ class Session:
                 was_busy = self.busy
                 self.busy = False
                 self.pending.clear()
+                self.bg_tasks = []
                 await self.emit(
                     {
                         "type": "jarvis",
@@ -517,6 +525,16 @@ class Session:
 
     async def _handle(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
+        # Anything the process says means it is alive and working: the idle
+        # clock must not run while a sub-agent keeps producing events.
+        self.touch()
+        if kind == "system" and event.get("subtype") == "background_tasks_changed":
+            tasks = event.get("tasks")
+            self.bg_tasks = (
+                [t for t in tasks if isinstance(t, dict)]
+                if isinstance(tasks, list)
+                else []
+            )
         if kind == "system" and event.get("subtype") == "init":
             sid = event.get("session_id")
             if isinstance(sid, str):
@@ -826,6 +844,7 @@ class Session:
             self.reader.cancel()
         self.busy = False
         self.pending.clear()
+        self.bg_tasks = []
 
     async def close(self) -> None:
         self.closed = True
@@ -840,14 +859,37 @@ class Session:
             self.idle_task.cancel()
         self.idle_task = asyncio.create_task(self._idle_watch())
 
+    def _idle_limit(self) -> float:
+        """Silence tolerated before the process is stopped: a window with
+        background work (sub-agent, background command) gets the long limit."""
+        return BACKGROUND_STOP_SECONDS if self.bg_tasks else IDLE_STOP_SECONDS
+
+    @staticmethod
+    def _task_label(task: dict[str, Any]) -> str:
+        kind = str(task.get("subagent_type") or task.get("task_type") or "task")
+        desc = str(task.get("description") or "").strip()
+        return f"{kind}: {desc}"[:120] if desc else kind
+
     async def _idle_watch(self) -> None:
         try:
             while not self.closed:
-                await asyncio.sleep(max(1.0, IDLE_STOP_SECONDS / 10))
+                await asyncio.sleep(max(0.1, IDLE_STOP_SECONDS / 10))
                 idle = time.monotonic() - self.last_activity
-                if idle >= IDLE_STOP_SECONDS and not self.busy and not self.pending:
+                if idle >= self._idle_limit() and not self.busy and not self.pending:
+                    interrupted = [self._task_label(t) for t in self.bg_tasks]
                     await self.stop_process()
-                    await self.emit({"type": "jarvis", "kind": "idle_stopped"})
+                    event: dict[str, Any] = {"type": "jarvis", "kind": "idle_stopped"}
+                    if interrupted:
+                        event["interrupted"] = interrupted
+                        journal.log(
+                            "claude",
+                            f"Fenêtre arrêtée après {int(idle // 60)} min sans "
+                            f"activité, travail en cours interrompu : "
+                            f"{'; '.join(interrupted)[:300]}",
+                            repo=self.cwd,
+                            level="warn",
+                        )
+                    await self.emit(event)
                     return
         except asyncio.CancelledError:
             pass

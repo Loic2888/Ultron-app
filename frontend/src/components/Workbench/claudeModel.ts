@@ -243,6 +243,19 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
           ],
         };
       }
+      case 'idle_stopped': {
+        // Stopped for inactivity. Only worth a line when work was cut short;
+        // otherwise the next message quietly resumes the conversation.
+        const cut = Array.isArray(event.interrupted) ? event.interrupted.map((x) => str(x)).filter(Boolean) : [];
+        if (cut.length === 0) return m;
+        return {
+          ...m,
+          items: [
+            ...m.items,
+            notice('error', `Stopped after a long silence; unfinished background work was interrupted: ${cut.join('; ')}. Send a message to resume the conversation.`),
+          ],
+        };
+      }
       case 'closed':
         return { ...m, busy: false, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
       default:
