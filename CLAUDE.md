@@ -261,8 +261,9 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    seul sert l'interface construite (sans Node) et ouvre la fenêtre ; lanceur
    `scripts/windows/jarvis.cmd` **non testé sous Windows**.
    Le dossier `frontend/src-tauri` est le bureau **d'origine** (démarre son
-   propre serveur, vérifie les mises à jour sur le dépôt d'origine) : **ne pas
-   l'utiliser** sans le retravailler. Guide : `docs/windows-et-telephone.md`.
+   propre serveur ; au premier lancement il clone aussi le dépôt d'origine
+   `open-jarvis/OpenJarvis`) : **ne pas l'utiliser** sans le retravailler. Le
+   vérificateur de mises à jour (plugin `updater`, `UpdateChecker`) en a été retiré. Guide : `docs/windows-et-telephone.md`.
 
 **Actions sur l'arborescence** (`workspace_routes.py`, `FileTree.tsx`, `lib/fileActions.ts`) :
 clic droit (nouveau fichier / dossier, copier, coller, copier le chemin, rafraîchir), Ctrl+C / Ctrl+V
