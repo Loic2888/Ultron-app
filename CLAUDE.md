@@ -254,13 +254,23 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `OPENULTRON_PHONE_BOT_TOKEN` et `OPENULTRON_PHONE_OWNER_ID` (anciens noms
    `OPENJARVIS_PHONE_*` acceptés en repli ; les deux préfixes sont retirés des
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
-   Jarvis dédiée (modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
+   Jarvis **seulement sur demande** (`/ultron <texte>`, modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) :
+   **par défaut le robot est un relais sans IA** — un message (texte ou vocal) part tout droit dans la fenêtre Claude Code du
+   repo actif (`_dispatch` / `_to_window`), le repo se change par `/repo <nom> [consigne]` (la consigne part tout de suite dans sa fenêtre) ou « passe sur X » reconnu par motif
+   quand X est exactement un nom de repo (`phone_repos.py`), l'état du repo actif est gardé dans
+   `~/.openjarvis/phone_state.json` ; un repo qui n'est pas actif et qui termine n'envoie qu'une ligne ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
    sont renvoyées toutes seules sur Telegram** (`follow_window` / `_relay` dans `phone_bridge.py`,
    appelé par `POST /v1/jarvis/tool` après `new_claude_tab` / `send_prompt` — seulement pour la
    session Ultron du robot, pas pour le panneau de l'app ; une réponse par tour, nom du repo,
    fichiers modifiés, une ligne si la fenêtre attend une approbation ou travaille depuis 2 min ;
    secrets masqués avant l'envoi, même plafond horaire que tes messages (avis unique puis silence),
-   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ; approbations par boutons ; plafonds : 40 messages/h, 2000
+   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ;
+   **chaque réponse relayée finit par une « Suite recommandée »** (`PhoneBridge.next_step` :
+   `prompt_suggestion` de `claude` attendu 8 s, sinon `generate_recommendation`, une requête
+   `claude -p` sans outil sur l'abonnement, jamais au-delà de 85 %/95 %) ; bouton « Oui, fais-le »
+   ou « oui » tapé → `jarvis_routes.screen_call("send_prompt")`, même chemin que l'outil d'Ultron ;
+   pas de bouton pour une suggestion sensible (supprimer, pousser, repo, mail…), pas de
+   recommandation si la fenêtre échoue, est interrompue ou attend une approbation ; approbations par boutons ; plafonds : 40 messages/h, 2000
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**
