@@ -2,57 +2,6 @@ import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
 
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: unknown;
-  }
-}
-
-export const isTauri = () => typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
-
-export type CloudKeyStatus = Record<string, boolean>;
-
-export async function getCloudKeyStatus(): Promise<CloudKeyStatus> {
-  if (!isTauri()) return {};
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const rows = await invoke<Array<{ key: string; set: boolean }>>('get_cloud_key_status');
-    return Object.fromEntries(rows.map((row) => [row.key, row.set]));
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Failed to read cloud key status');
-  }
-}
-
-export async function saveCloudKey(keyName: string, keyValue: string): Promise<void> {
-  if (!isTauri()) {
-    throw new Error('Cloud API keys can be saved in the desktop app only.');
-  }
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('save_cloud_key', { keyName, keyValue });
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Failed to save cloud key');
-  }
-}
-
-// Cached API base URL fetched from the Tauri backend at startup.
-// This avoids hardcoding the port — the Rust backend is the single
-// source of truth for JARVIS_PORT.
-let _tauriApiBase: string | null = null;
-
-/** Pre-fetch the API base URL from the Tauri backend (call once at init). */
-export async function initApiBase(): Promise<void> {
-  if (!isTauri()) return;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    _tauriApiBase = await invoke<string>('get_api_base');
-  } catch {
-    // Command may not exist on older builds; fall through to default.
-  }
-}
-
-const DESKTOP_API_FALLBACK = 'http://127.0.0.1:8000';
-
 const getSettingsApiUrl = (): string => {
   try {
     const raw = localStorage.getItem('openjarvis-settings');
@@ -68,7 +17,6 @@ export const getBase = (): string => {
   const settingsUrl = getSettingsApiUrl();
   if (settingsUrl) return settingsUrl;
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
-  if (isTauri()) return _tauriApiBase || DESKTOP_API_FALLBACK;
   return '';
 };
 
@@ -116,72 +64,11 @@ export const apiFetch = (
   return fetch(`${getBase()}${path}`, { ...init, headers });
 };
 
-async function tauriInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  const apiUrl = getBase();
-  return invoke<T>(command, { apiUrl, ...args });
-}
-
-// ---------------------------------------------------------------------------
-// Setup status (desktop only)
-// ---------------------------------------------------------------------------
-
-export interface SetupStatus {
-  phase: string;
-  detail: string;
-  ollama_ready: boolean;
-  server_ready: boolean;
-  model_ready: boolean;
-  error: string | null;
-  source: 'unconfigured' | 'ollama' | 'custom';
-  requires_source: boolean;
-}
-
-export async function getSetupStatus(): Promise<SetupStatus | null> {
-  if (!isTauri()) return null;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<SetupStatus>('get_setup_status');
-  } catch {
-    return null;
-  }
-}
-
-/** Start desktop services after an inference source has been persisted. */
-export async function startBackend(): Promise<void> {
-  if (!isTauri()) throw new Error('The desktop backend is available in the desktop app only.');
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<void>('start_backend');
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Failed to start the desktop backend');
-  }
-}
-
-/** Stop an in-flight setup and return the desktop to its inert source chooser. */
-export async function resetInferenceSource(): Promise<void> {
-  if (!isTauri()) throw new Error('Inference setup recovery is available in the desktop app only.');
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<void>('reset_inference_source');
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Failed to reset inference setup');
-  }
-}
-
 // ---------------------------------------------------------------------------
 // API functions
 // ---------------------------------------------------------------------------
 
 export async function fetchModels(): Promise<ModelInfo[]> {
-  if (isTauri()) {
-    try {
-      const result = await tauriInvoke<{ data?: ModelInfo[] }>('fetch_models');
-      return result?.data || [];
-    } catch {
-      // Fall through to fetch
-    }
-  }
   const res = await apiFetch(`/v1/models`);
   if (!res.ok) throw new Error(`Failed to fetch models: ${res.status}`);
   const data = await res.json();
@@ -195,17 +82,6 @@ export async function fetchRecommendedModel(): Promise<{ model: string; reason: 
 }
 
 export async function pullModel(modelName: string): Promise<void> {
-  // In Tauri, go through the Rust backend directly (avoids CORS / timeout
-  // issues with long model downloads via fetch).
-  if (isTauri()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('pull_ollama_model', { modelName });
-      return;
-    } catch (e: any) {
-      throw new Error(e?.message || e || 'Download failed');
-    }
-  }
   const res = await apiFetch(`/v1/models/pull`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -218,15 +94,6 @@ export async function pullModel(modelName: string): Promise<void> {
 }
 
 export async function deleteModel(modelName: string): Promise<void> {
-  if (isTauri()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('delete_ollama_model', { modelName });
-      return;
-    } catch (e: any) {
-      throw new Error(e?.message || e || 'Delete failed');
-    }
-  }
   const res = await apiFetch(`/v1/models/${encodeURIComponent(modelName)}`, {
     method: 'DELETE',
   });
@@ -272,14 +139,6 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
 }
 
 export async function checkHealth(): Promise<boolean> {
-  if (isTauri()) {
-    try {
-      await tauriInvoke('check_health', { apiUrl: getBase() });
-      return true;
-    } catch {
-      return false;
-    }
-  }
   // In the browser, hit /health relative to the page origin so the request
   // flows through whatever path is already serving the SPA — the Vite
   // proxy in dev, FastAPI's static mount in prod. This avoids the
@@ -309,33 +168,18 @@ export async function checkHealth(): Promise<boolean> {
 }
 
 export async function fetchEnergy(): Promise<unknown> {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('fetch_energy', { apiUrl: getBase() });
-    } catch {}
-  }
   const res = await apiFetch(`/v1/telemetry/energy`);
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   return res.json();
 }
 
 export async function fetchTelemetry(): Promise<unknown> {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('fetch_telemetry', { apiUrl: getBase() });
-    } catch {}
-  }
   const res = await apiFetch(`/v1/telemetry/stats`);
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   return res.json();
 }
 
 export async function fetchTraces(limit: number = 50): Promise<unknown> {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('fetch_traces', { apiUrl: getBase(), limit });
-    } catch {}
-  }
   const res = await apiFetch(`/v1/traces?limit=${limit}`);
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   return res.json();
@@ -359,18 +203,6 @@ export interface SpeechHealth {
 }
 
 export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm'): Promise<TranscriptionResult> {
-  if (isTauri()) {
-    try {
-      const buffer = await audioBlob.arrayBuffer();
-      return await tauriInvoke<TranscriptionResult>('transcribe_audio', {
-        audioData: Array.from(new Uint8Array(buffer)),
-        filename,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(msg || 'Transcription failed');
-    }
-  }
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
   const res = await apiFetch(`/v1/speech/transcribe`, {
@@ -428,13 +260,6 @@ export async function fetchTtsHealth(): Promise<TtsHealth> {
 }
 
 export async function fetchSpeechHealth(): Promise<SpeechHealth> {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke<SpeechHealth>('speech_health');
-    } catch {
-      return { available: false };
-    }
-  }
   const res = await apiFetch(`/v1/speech/health`);
   if (!res.ok) return { available: false };
   return res.json();
@@ -1133,53 +958,3 @@ export async function denyAction(actionId: string): Promise<void> {
   const res = await apiFetch(`/v1/approvals/${actionId}/deny`, { method: 'POST' });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
 }
-
-// ---------------------------------------------------------------------------
-// Inference source (desktop only)
-// ---------------------------------------------------------------------------
-
-export type InferenceSource = {
-  kind: 'ollama' | 'custom';
-  model?: string;
-  host?: string;
-  engine?: string;
-};
-
-export async function getInferenceSource(): Promise<InferenceSource> {
-  if (isTauri()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<InferenceSource>('get_inference_source');
-    } catch (e: any) {
-      throw new Error(e?.message ?? e ?? 'Failed to read inference source');
-    }
-  }
-  return { kind: 'ollama' };
-}
-
-export async function setInferenceSource(
-  src: InferenceSource & { apiKey?: string },
-  options: { pending?: boolean } = {},
-): Promise<void> {
-  if (!isTauri()) throw new Error('Inference source is configurable in the desktop app only.');
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<void>('set_inference_source', {
-      kind: src.kind,
-      model: src.model ?? null,
-      host: src.host ?? null,
-      engine: src.engine ?? null,
-      apiKey: src.apiKey ?? null,
-      pending: options.pending ?? null,
-    });
-  } catch (e: any) {
-    // Surface the backend's actionable error strings (e.g. "A server URL is
-    // required…", "Could not store the API key…") as proper Error instances.
-    throw new Error(e?.message ?? e ?? 'Failed to save inference source');
-  }
-}
-
-/** Stage a first-run choice; Rust confirms it only after backend readiness. */
-export const stageInferenceSource = (
-  src: InferenceSource & { apiKey?: string },
-): Promise<void> => setInferenceSource(src, { pending: true });

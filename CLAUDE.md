@@ -260,9 +260,10 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    que Tauri ; commande `jarvis desktop` (`cli/desktop_cmd.py`) : le serveur
    seul sert l'interface construite (sans Node) et ouvre la fenêtre ; lanceur
    `scripts/windows/jarvis.cmd` **non testé sous Windows**.
-   Le bureau Tauri d'origine (`frontend/src-tauri`) a été **supprimé** (il clonait le dépôt
-   d'origine et vérifiait ses mises à jour) ; reste du code côté front qui appelle l'API
-   Tauri (`isTauri()`, `@tauri-apps/api`), inactif dans la fenêtre Edge. Guide : `docs/windows-et-telephone.md`.
+   Le bureau Tauri d'origine (`frontend/src-tauri`, `desktop/`) a été **supprimé** (il
+   clonait le dépôt d'origine et vérifiait ses mises à jour), ainsi que tout le code front
+   qui l'appelait (`isTauri()`, `@tauri-apps/api`, écran de configuration, onglet « Cloud »
+   de la palette de modèles) et ses origines CORS `tauri://`. Guide : `docs/windows-et-telephone.md`.
 
 **Actions sur l'arborescence** (`workspace_routes.py`, `FileTree.tsx`, `lib/fileActions.ts`) :
 clic droit (nouveau fichier / dossier, copier, coller, copier le chemin, rafraîchir), Ctrl+C / Ctrl+V
