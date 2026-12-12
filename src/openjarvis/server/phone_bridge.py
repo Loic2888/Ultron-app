@@ -14,8 +14,17 @@ Safety design (the phone is the riskiest door into the app):
   from the environment of every terminal and ``claude`` child.
 * **Same rules as the screen.** The phone talks to an Ultron session: it has no
   shell and every sensitive action (create / delete) shows up as a message with
-  Accept / Refuse buttons that only the owner can press. The Claude Code chats
-  it opens keep asking for approval on the PC screen.
+  Accept / Refuse buttons that only the owner can press.
+* **Approvals of the Claude Code windows it follows** come as cards too, with
+  the repo, the tool and the exact file change or command. The code decides
+  first (``phone_approvals``): what the app's rules would never let through on
+  their own (``.git``, ``git push`` to main or forced, unlisted deletions…)
+  never gets a card and is refused for a task started from the phone; a
+  destructive or outgoing action needs a typed confirmation, not a button.
+  Each card has a short single-use token, is answered through the same
+  ``decide`` as the app's button, says "already handled" when the app answered
+  first, and is refused after a few minutes without an answer (``/stop`` stops
+  the window too).
 * **Caps** on what can be launched remotely: messages per hour, message size,
   a stop when the subscription windows are nearly used up, and a time limit per
   task.
@@ -52,7 +61,7 @@ import httpx
 from fastapi import APIRouter, Request
 
 from openjarvis.security.credential_stripper import CredentialStripper
-from openjarvis.server import integrations, jarvis_policy, journal
+from openjarvis.server import integrations, jarvis_policy, journal, phone_approvals
 from openjarvis.server.claude_routes import (
     EDIT_TOOLS,
     STDOUT_LINE_LIMIT,
@@ -118,10 +127,14 @@ HELP = (
     "with buttons.\n\n"
     "You can also send a voice message: it is turned into text on the PC.\n\n"
     "/status  usage and state\n"
-    "/stop    interrupt the current task\n"
+    "/stop    interrupt the current task and the window of the active repo\n"
     "/new     start a fresh conversation\n"
-    "/help    this text"
+    "/help    this text\n\n"
+    "A window that needs your approval sends a card: Accept / Refuse, or for "
+    "a destructive or outgoing action, reply with the confirmation text shown."
 )
+# Typed answer that accepts a card needing an explicit confirmation.
+CONFIRM_TEXT = re.compile(r"(?i)^confirm\s+([0-9a-f]{8})$")
 
 
 # What an answer must never carry to the phone: the stripper's patterns (API keys,
@@ -195,6 +208,7 @@ class PhoneConfig:
     week_stop: float = 0.95
     turn_timeout: float = 900.0
     window_timeout: float = 1800.0  # longest turn of a window started from the phone
+    approval_timeout: float = 600.0  # an unanswered window approval is then refused
     model: str = DEFAULT_MODEL
     api_base: str = TELEGRAM_API
 
@@ -230,6 +244,7 @@ class PhoneConfig:
             max_text=int(number("MAX_TEXT", 2000)),
             turn_timeout=number("TURN_SECONDS", 900.0),
             window_timeout=number("WINDOW_SECONDS", 1800.0),
+            approval_timeout=number("APPROVAL_SECONDS", 600.0),
             model=lookup("MODEL") or DEFAULT_MODEL,
         )
 
@@ -304,6 +319,16 @@ class TelegramApi:
             "editMessageReplyMarkup",
             chat_id=chat_id,
             message_id=message_id,
+            reply_markup={"inline_keyboard": []},
+        )
+
+    async def edit_text(self, chat_id: int, message_id: int, text: str) -> None:
+        """Replace a card's text and remove its buttons."""
+        await self.call(
+            "editMessageText",
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
             reply_markup={"inline_keyboard": []},
         )
 
@@ -498,6 +523,9 @@ class PhoneBridge:
         self.last_offer: Optional[str] = None  # token a plain "oui" accepts
         self.finishing: set[asyncio.Task] = set()  # answers waiting for their next step
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
+        # (window id, request id) -> the task that refuses it when unanswered
+        self.expiries: dict[tuple[str, str], asyncio.Task] = {}
+        self.active_window: Any = None  # the window the phone used last
         self.rejected = 0
         self.stt: Any = None  # local speech-to-text, loaded on the first voice message
 
@@ -640,16 +668,16 @@ class PhoneBridge:
         return self.stt.transcribe(audio, format=suffix).text.strip()
 
     async def _on_text(self, text: str) -> None:
+        typed = CONFIRM_TEXT.match(text)
+        if typed:
+            return await self._on_confirm(typed.group(1).lower())
         command = text.split()[0].lower().split("@")[0] if text.startswith("/") else ""
         if command in ("/start", "/help"):
             return await self.say(HELP)
         if command == "/status":
             return await self.say(self._status())
         if command == "/stop":
-            if self.session is not None and self.session.busy:
-                await self.session.interrupt()
-                return await self.say("Stopping…")
-            return await self.say("Nothing is running.")
+            return await self._stop()
         if command == "/new":
             await self._drop_session()
             return await self.say("Fresh conversation. What now?")
@@ -760,11 +788,40 @@ class PhoneBridge:
         self.pump = asyncio.create_task(self._pump(self.session))
         return self.session
 
+    async def _stop(self) -> None:
+        """``/stop``: interrupt Ultron and the window of the active repo."""
+        stopped: list[str] = []
+        if self.session is not None and self.session.busy:
+            await self.session.interrupt()
+            stopped.append("Ultron")
+        win = self.active_window
+        if win is not None and not win.closed and win.busy:
+            # A pending question would keep the turn waiting: refuse it first.
+            for rid in list(getattr(win, "pending", {}) or {}):
+                try:
+                    await win.decide(rid, False, "Stopped from the phone.")
+                except Exception:  # noqa: BLE001 - already answered
+                    pass
+            try:
+                await win.interrupt()
+            except Exception:  # noqa: BLE001
+                pass
+            stopped.append(Path(win.cwd).name)
+            journal.log(
+                "phone", f"Fenêtre {Path(win.cwd).name} arrêtée depuis le téléphone"
+            )
+        if not stopped:
+            return await self.say("Nothing is running.")
+        await self.say("Stopping " + " and ".join(stopped) + "…")
+
     async def stop_relays(self) -> None:
         for task in [*self.watchers.values(), *self.finishing]:
             task.cancel()
         self.watchers.clear()
         self.finishing.clear()
+        for task in list(self.expiries.values()):
+            task.cancel()
+        self.expiries.clear()
 
     async def _drop_session(self) -> None:
         if self.timer:
@@ -775,7 +832,9 @@ class PhoneBridge:
         if session is not None:
             await session.close()
             manager_of(self.app).sessions.pop(session.id, None)
-        self.cards.clear()
+        # Ultron's own cards only: the windows' cards live with their relay.
+        for token in [t for t, c in self.cards.items() if not c.get("window")]:
+            del self.cards[token]
 
     def _arm_timer(self, session) -> None:
         if self.timer:
@@ -804,6 +863,7 @@ class PhoneBridge:
 
         Called when Ultron opens a window or sends it a prompt. One relay per window,
         independent of Ultron's own turn: it goes on if Ultron's session is stopped."""
+        self.active_window = window
         cursor = window.next_seq
         sent_seq = None
         for event in reversed(window.events):  # the message just sent
@@ -873,6 +933,7 @@ class PhoneBridge:
                     task.cancel()
             self.watchers.pop(window.id, None)
             self.turns.pop(window.id, None)
+            await self._close_window_cards(window.id, "the window was closed")
 
     def _relay_full(self) -> bool:
         now = self.clock()
@@ -934,13 +995,13 @@ class PhoneBridge:
                 if turn.seq in turn.remote:
                     turn.limit = asyncio.create_task(self._window_limit(window, turn))
             elif what == "approval":
-                tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
-                await self._say_safe(
-                    f"📂 {name} waits for your approval in the app ({tool}). "
-                    "Answer it on the PC."
-                )
-            elif what == "process_exit" and event.get("during_turn"):
-                await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
+                await self._window_approval(window, name, event, turn)
+            elif what == "approval_resolved":
+                await self._window_resolved(window, event)
+            elif what == "process_exit":
+                await self._close_window_cards(window.id, "the window stopped")
+                if event.get("during_turn"):
+                    await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
         elif kind == "assistant" and not event.get("replayed"):
             for block in (event.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
@@ -1199,6 +1260,206 @@ class PhoneBridge:
             except TelegramError:
                 pass
 
+    # ---- approvals of the followed windows ------------------------------------
+
+    @staticmethod
+    def _is_remote(turn: Optional[_Turn]) -> bool:
+        """The turn being answered was started from the phone."""
+        return turn is not None and turn.seq in turn.remote
+
+    async def _window_approval(
+        self, window, name: str, event: dict, turn: _Turn
+    ) -> None:
+        """A followed window asks for a permission: a card, or nothing at all."""
+        rid = event.get("request_id")
+        tool = str(event.get("tool_name") or "?")
+        short = jarvis_policy.short_name(tool)
+        if not isinstance(rid, str) or not rid:
+            await self._say_safe(
+                f"📂 {name} waits for your approval in the app ({short}). "
+                "Answer it on the PC."
+            )
+            return
+        level, why = phone_approvals.risk(
+            tool, event.get("input"), window.cwd, getattr(window, "rules", None)
+        )
+        minutes = max(1, round(self.cfg.approval_timeout / 60))
+        if level == phone_approvals.BLOCKED:
+            journal.log(
+                "phone",
+                f"Approbation non relayée sur Telegram ({short}, {name}) : {why}",
+                repo=window.cwd,
+            )
+            if self._is_remote(turn):
+                try:
+                    await window.decide(
+                        rid, False, f"Not allowed from the phone: {why}."
+                    )
+                except Exception:  # noqa: BLE001 - answered in the app meanwhile
+                    return
+                await self._say_safe(
+                    f"📂 {name}: refused {short} ({why}). "
+                    "This is never allowed from the phone."
+                )
+                return
+            self._arm_expiry(window, name, rid, short)
+            await self._say_safe(
+                f"📂 {name} waits for your approval in the app ({short}): {why}, "
+                "so it cannot be answered from the phone."
+            )
+            return
+        detail = scrub(
+            phone_approvals.describe(tool, event.get("input"), window.cwd),
+            (self.cfg.token,),
+        )
+        token = secrets.token_hex(4)
+        head = f"🔐 📂 {name} asks your approval ({short}):\n{detail}"
+        if level == phone_approvals.CONFIRM:
+            foot = (
+                f"⚠️ {why[:1].upper() + why[1:]}. To accept, reply exactly:\n"
+                f"confirm {token}"
+            )
+            buttons = [[{"text": "Refuse", "callback_data": f"n:{token}"}]]
+        else:
+            foot = ""
+            buttons = [
+                [
+                    {"text": "Accept", "callback_data": f"y:{token}"},
+                    {"text": "Refuse", "callback_data": f"n:{token}"},
+                ]
+            ]
+        if self._is_remote(turn):
+            foot += f"\nRefused automatically after {minutes} min without an answer."
+        text = head[: MAX_REPLY_CHARS - len(foot) - 4].rstrip() + "\n\n" + foot.strip()
+        try:
+            card = await self.api.send(self.cfg.owner_id, text, buttons)
+        except TelegramError as exc:
+            logger.warning("phone bridge: could not send an approval card: %s", exc)
+            return
+        self.cards[token] = {
+            "request_id": rid,
+            "session": window,
+            "window": window.id,
+            "name": name,
+            "tool": short,
+            "confirm": level == phone_approvals.CONFIRM,
+            "text": text,
+            "message_id": (card or {}).get("message_id"),
+        }
+        self._arm_expiry(window, name, rid, short)
+        journal.log(
+            "phone",
+            f"Approbation envoyée sur Telegram ({short}, {name})",
+            repo=window.cwd,
+        )
+
+    def _arm_expiry(self, window, name: str, rid: str, tool: str) -> None:
+        key = (window.id, rid)
+        old = self.expiries.pop(key, None)
+        if old:
+            old.cancel()
+        self.expiries[key] = asyncio.create_task(self._expire(window, name, rid, tool))
+
+    async def _expire(self, window, name: str, rid: str, tool: str) -> None:
+        """Refuse an approval left unanswered, for a turn started from the phone."""
+        try:
+            await asyncio.sleep(self.cfg.approval_timeout)
+        except asyncio.CancelledError:
+            return
+        self.expiries.pop((window.id, rid), None)
+        if not self._is_remote(self.turns.get(window.id)):
+            return  # typed in the app: the screen is where it is answered
+        minutes = max(1, round(self.cfg.approval_timeout / 60))
+        token = self._card_of(window.id, rid)
+        card = self.cards.pop(token) if token else None  # nobody may use it now
+        try:
+            await window.decide(
+                rid, False, f"No answer within {minutes} minutes: refused."
+            )
+        except Exception:  # noqa: BLE001 - answered in the app meanwhile
+            await self._edit_card(card, "☑️ Already handled in the app.")
+            return
+        journal.log("phone", f"Approbation expirée, refusée ({tool}, {name})")
+        await self._edit_card(card, "⌛ Expired: refused.")
+        await self._say_safe(
+            f"⌛ 📂 {name}: no answer to the {tool} approval within {minutes} min, "
+            "so it was refused."
+        )
+
+    def _card_of(self, wid: str, rid: Any) -> Optional[str]:
+        for token, card in self.cards.items():
+            if card.get("window") == wid and card.get("request_id") == rid:
+                return token
+        return None
+
+    async def _close_card(self, rid: Any, wid: str, note: str) -> None:
+        """The card can no longer be used: drop its token, say why on it."""
+        token = self._card_of(wid, rid)
+        if token is not None:
+            await self._edit_card(self.cards.pop(token, None), note)
+
+    async def _edit_card(self, card: Optional[dict], note: str) -> None:
+        """Add the outcome under a card's text and remove its buttons."""
+        if not card or not card.get("message_id"):
+            return
+        try:
+            await self.api.edit_text(
+                self.cfg.owner_id, card["message_id"], f"{card['text']}\n\n{note}"
+            )
+        except TelegramError:
+            pass
+
+    async def _window_resolved(self, window, event: dict) -> None:
+        """Answered (in the app or here): the card is spent."""
+        rid = event.get("request_id")
+        task = self.expiries.pop((window.id, str(rid)), None)
+        if task:
+            task.cancel()
+        answer = "accepted" if event.get("allow") else "refused"
+        await self._close_card(
+            rid, window.id, f"☑️ Already handled in the app ({answer})."
+        )
+
+    async def _close_window_cards(self, wid: str, why: str) -> None:
+        for key in [k for k in self.expiries if k[0] == wid]:
+            self.expiries.pop(key).cancel()
+        for token in [t for t, c in self.cards.items() if c.get("window") == wid]:
+            await self._edit_card(self.cards.pop(token, None), f"✖️ Closed: {why}.")
+
+    async def _answer_window_card(self, token: str, allow: bool) -> str:
+        """Answer a window card once, through the app's own ``decide``."""
+        card = self.cards.pop(token, None)  # single use, whatever happens next
+        if card is None:
+            return "This request is no longer open."
+        task = self.expiries.pop((card["window"], str(card["request_id"])), None)
+        if task:
+            task.cancel()
+        try:
+            await card["session"].decide(str(card["request_id"]), allow)
+        except Exception:  # noqa: BLE001 - answered in the app first
+            note = "☑️ Already handled in the app."
+            reply = "Already answered."
+        else:
+            note = (
+                "✅ Accepted from the phone." if allow else "❌ Refused from the phone."
+            )
+            reply = "Accepted." if allow else "Refused."
+            journal.log(
+                "phone",
+                f"{'Accepté' if allow else 'Refusé'} depuis le téléphone : "
+                f"{card['tool']} ({card['name']})",
+            )
+        await self._edit_card(card, note)
+        return reply
+
+    async def _on_confirm(self, token: str) -> None:
+        card = self.cards.get(token)
+        if card is None or not card.get("window"):
+            return await self.say("This confirmation is no longer open.")
+        if not card.get("confirm"):
+            return await self.say("Use the Accept button of that card.")
+        await self.say(await self._answer_window_card(token, True))
+
     # ---- what Ultron says ---------------------------------------------------------
 
     async def _pump(self, session) -> None:
@@ -1291,6 +1552,8 @@ class PhoneBridge:
             }
         elif what == "approval_resolved":
             for token, card in list(self.cards.items()):
+                if card.get("window"):
+                    continue
                 if card["request_id"] == event.get("request_id"):
                     del self.cards[token]
                     if card["message_id"]:
@@ -1314,6 +1577,13 @@ class PhoneBridge:
             return await self.api.answer_callback(
                 cb.get("id", ""), "This request is no longer open."
             )
+        if card.get("window"):
+            if verb == "y" and card.get("confirm"):
+                return await self.api.answer_callback(
+                    cb.get("id", ""), "Reply with the confirmation text instead."
+                )
+            reply = await self._answer_window_card(token, verb == "y")
+            return await self.api.answer_callback(cb.get("id", ""), reply)
         try:
             await card["session"].decide(str(card["request_id"]), verb == "y")
         except Exception:  # noqa: BLE001 - e.g. the request was answered on the PC
@@ -1395,6 +1665,7 @@ def create_phone_router() -> Any:
             "max_per_hour": cfg.max_per_hour if cfg else None,
             "max_text": cfg.max_text if cfg else None,
             "turn_seconds": cfg.turn_timeout if cfg else None,
+            "approval_seconds": cfg.approval_timeout if cfg else None,
             "model": cfg.model if cfg else None,
             "five_hour_stop": cfg.five_hour_stop if cfg else None,
             "week_stop": cfg.week_stop if cfg else None,

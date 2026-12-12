@@ -359,6 +359,17 @@ plafonds ; jamais lu comme une `/commande`). Limites : 180 s, 8 Mo. Le bot répo
 « Heard: … » pour que Loïc vérifie la transcription. Testé avec un faux Telegram,
 pas avec le vrai.
 
+**Approbations des fenêtres depuis Telegram** (#54, `phone_approvals.py` + `phone_bridge.py`) :
+une fenêtre suivie qui demande une permission envoie une carte (repo, outil, fichier/commande
+exacte) ; Accept/Refuse à jeton court à usage unique passent par le même `decide` que l'app ;
+carte « déjà traitée » si l'app répond d'abord. Le code trie : `.git`, `git push` vers main ou
+forcé, réécriture d'historique, suppression non listée, `sudo` → jamais sur Telegram (refusé
+d'office pour un tour lancé du téléphone) ; destructif ou envoi vers l'extérieur → texte
+`confirm <code>` obligatoire, pas de bouton Accept. Refus automatique après 10 min
+(`OPENULTRON_PHONE_APPROVAL_SECONDS`) pour un tour lancé du téléphone, avec avis. `/stop`
+arrête aussi la fenêtre du dernier repo utilisé depuis le téléphone. Testé avec un faux
+Telegram, pas avec le vrai (#38).
+
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
 message envoyé à Claude Code, fin de tâche, approbations, terminaux, fichiers
