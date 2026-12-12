@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, Clock, Plus, Settings2, Shield, Slash } from 'lucide-react';
+import { Bot, ChevronDown, Clock, Paperclip, Plus, Settings2, Shield, Slash } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { Effort, PermissionMode } from '../../lib/claudeApi';
@@ -229,6 +229,7 @@ export default function ComposerBar({
   locked,
   canSend,
   onInsert,
+  onAttach,
   onQuick,
   onStop,
 }: {
@@ -244,6 +245,8 @@ export default function ComposerBar({
   locked: boolean;
   canSend: boolean;
   onInsert: (text: string) => void;
+  /** Opens the file picker (pictures, text and code files). */
+  onAttach?: () => void;
   onQuick: (command: string) => void;
   onStop: () => void;
 }) {
@@ -292,6 +295,11 @@ export default function ComposerBar({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      {onAttach && (
+        <button type="button" className="metal-btn" title="Attach a picture, a text or a code file" aria-label="Attach a file" disabled={!ready} onClick={onAttach}>
+          <Paperclip size={14} />
+        </button>
+      )}
       <Menu label={<Plus size={14} />} title="Quick actions" disabled={!ready}>
         {(close) =>
           QUICK_ACTIONS.map((a) => (

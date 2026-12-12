@@ -111,8 +111,14 @@ export interface ImageAttachment {
   data: string;
 }
 
-export const sendMessage = (id: string, text: string, images: ImageAttachment[] = []) =>
-  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/message`, { text, images });
+/** A text or code file attached to a message (its content travels in the prompt). */
+export interface FileAttachment {
+  name: string;
+  text: string;
+}
+
+export const sendMessage = (id: string, text: string, images: ImageAttachment[] = [], files: FileAttachment[] = []) =>
+  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/message`, { text, images, files });
 
 export const decide = (id: string, requestId: string, allow: boolean) =>
   post<{ ok: boolean }>(`/v1/claude/sessions/${id}/decision`, { request_id: requestId, allow });

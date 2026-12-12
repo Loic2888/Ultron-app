@@ -51,10 +51,12 @@ def create_security_middleware() -> Any:
                 "camera=(), microphone=(self), geolocation=()"
             )
             # media-src blob: lets the UI play synthesized speech, which arrives
-            # as a blob URL; default-src alone refused it.
+            # as a blob URL; default-src alone refused it. img-src data: blob: shows
+            # the pictures attached to a chat message (data URLs) and the page's own
+            # inline decor; still no image from another site.
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                "media-src 'self' blob:"
+                "img-src 'self' data: blob:; media-src 'self' blob:"
             )
             return response
 
@@ -70,6 +72,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
     "Content-Security-Policy": (
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; media-src 'self' blob:"
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:"
     ),
 }

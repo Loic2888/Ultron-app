@@ -69,7 +69,7 @@ interface Store {
   chats: Record<string, ChatState>;
   open: (key: string, cwd: string, kind?: ChatKind) => Promise<void>;
   reconnect: (key: string) => Promise<void>;
-  send: (key: string, text: string, images?: api.ImageAttachment[]) => Promise<void>;
+  send: (key: string, text: string, images?: api.ImageAttachment[], files?: api.FileAttachment[]) => Promise<void>;
   /** `/clear`: ends this conversation and starts a fresh one in the same window. */
   clear: (key: string) => Promise<void>;
   decide: (key: string, requestId: string, allow: boolean) => Promise<boolean>;
@@ -299,16 +299,16 @@ export const useClaude = create<Store>((set, get) => {
       await get().open(key, chat.cwd, chat.kind);
     },
 
-    send: async (key, text, images) => {
+    send: async (key, text, images, files) => {
       const chat = get().chats[key];
       if (!chat?.sessionId || chat.sending) return;
-      if (text.trim() === '/clear' && !images?.length) {
+      if (text.trim() === '/clear' && !images?.length && !files?.length) {
         await get().clear(key);
         return;
       }
       patch(key, { sending: true });
       try {
-        await api.sendMessage(chat.sessionId, text, images);
+        await api.sendMessage(chat.sessionId, text, images, files);
       } catch (err) {
         patch(key, { error: messageOf(err, 'Could not send the message.') });
         throw err;

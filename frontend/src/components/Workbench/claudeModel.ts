@@ -20,7 +20,7 @@ export type Block =
     };
 
 export type Item =
-  | { kind: 'user'; id: string; text: string; images?: string[] }
+  | { kind: 'user'; id: string; text: string; images?: string[]; files?: { name: string; size: number }[] }
   | { kind: 'assistant'; id: string; blocks: Block[]; streaming: boolean }
   | { kind: 'notice'; id: string; level: 'info' | 'error'; text: string };
 
@@ -202,6 +202,15 @@ function imageUrls(raw: unknown): string[] | undefined {
   return urls.length ? urls : undefined;
 }
 
+/** Names and sizes of the text files attached to a message (empty when none). */
+function fileNames(raw: unknown): { name: string; size: number }[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const files = raw.flatMap((f) =>
+    isObj(f) && str(f.name) ? [{ name: str(f.name), size: typeof f.size === 'number' ? f.size : 0 }] : [],
+  );
+  return files.length ? files : undefined;
+}
+
 /** Applies one server event. Unknown events are ignored (but advance `lastSeq`). */
 export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   let m: ChatModel = { ...model, lastSeq: Math.max(model.lastSeq, event.seq) };
@@ -214,7 +223,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
           ...m,
           busy: true,
           suggestion: '',
-          items: [...m.items, { kind: 'user', id: `u${event.seq}`, text: str(event.text), images: imageUrls(event.images) }],
+          items: [...m.items, { kind: 'user', id: `u${event.seq}`, text: str(event.text), images: imageUrls(event.images), files: fileNames(event.files) }],
         };
       case 'approval': {
         const approval: PendingApproval = {
