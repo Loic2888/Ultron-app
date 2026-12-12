@@ -560,6 +560,23 @@ class TestOwnerTasks:
 
         asyncio.run(go())
 
+    def test_a_telegram_failure_does_not_stop_the_relay(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            fake.fail_next = httpx.ConnectError("network down")
+            await win.push(done("lost answer"))
+            await settle(bridge, fake, lambda: fake.fail_next is None)
+            await win.push(USER, done("second answer"))
+            await settle(bridge, fake, lambda: "second answer" in " ".join(fake.sent()))
+            assert not bridge.watchers["w1"].done()  # still following
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
     def test_a_closed_window_ends_its_relay(self):
         async def go():
             bridge, fake = make()

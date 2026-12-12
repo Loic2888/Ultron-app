@@ -556,6 +556,16 @@ class PhoneBridge:
                 turn.slow.cancel()
             self.watchers.pop(window.id, None)
 
+    async def _say_safe(self, text: str) -> None:
+        """Send to the owner; a Telegram failure is logged, never fatal to a relay."""
+        try:
+            await self.say(text)
+        except TelegramError as exc:
+            logger.warning("phone bridge: could not send a relay message: %s", exc)
+            journal.log(
+                "phone", f"Relais Telegram : envoi échoué ({exc})", level="warn"
+            )
+
     async def _on_window_event(self, window, name: str, event: dict, turn: _Turn):
         kind = event.get("type")
         if kind == "jarvis":
@@ -568,12 +578,12 @@ class PhoneBridge:
                 turn.slow = asyncio.create_task(self._still_working(name))
             elif what == "approval":
                 tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
-                await self.say(
+                await self._say_safe(
                     f"📂 {name} waits for your approval in the app ({tool}). "
                     "Answer it on the PC."
                 )
             elif what == "process_exit" and event.get("during_turn"):
-                await self.say(f"📂 {name}: the window stopped unexpectedly.")
+                await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
         elif kind == "assistant" and not event.get("replayed"):
             for block in (event.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
@@ -611,7 +621,7 @@ class PhoneBridge:
     async def _still_working(self, name: str) -> None:
         try:
             await asyncio.sleep(WINDOW_SLOW_SECONDS)
-            await self.say(f"⏳ {name} is still working…")
+            await self._say_safe(f"⏳ {name} is still working…")
         except asyncio.CancelledError:
             pass
 
@@ -637,7 +647,7 @@ class PhoneBridge:
             more = f" (+{len(turn.files) - 8})" if len(turn.files) > 8 else ""
             body += f"\n\nFiles changed ({len(turn.files)}): {shown}{more}"
         journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
-        await self.say(body)
+        await self._say_safe(body)
 
     # ---- what Ultron says ---------------------------------------------------------
 
