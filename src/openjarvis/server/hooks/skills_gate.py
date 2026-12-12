@@ -14,8 +14,10 @@ in every mode: for a file-writing tool aimed at the skills folder, it answers "a
 one plain read-only command (``cat``, ``ls``, ``grep``...). "May concern" is read
 loosely
 on purpose: once the quotes, backslashes and doubled slashes are removed, the command
-contains ``skil`` or ``.openjarvis``, or it runs in a folder under the memory folder (so
-``cd ../skills`` is seen). ``cp``, ``mv``, ``sed -i``,
+has a path made of ``skills``, ``skill.md``, a ``skil?`` glob or ``.openjarvis/memory``,
+or it runs in a folder under the memory folder (so ``cd ../skills`` is seen). A plain
+word such as ``skills`` in ``git commit -m`` or ``grep skills src`` is not a path.
+``cp``, ``mv``, ``sed -i``,
 ``tee``, a redirection or ``python -c`` aimed at a skill would otherwise change it with
 no card in ``acceptEdits`` (and in Custom with "any command"). Limit: a command that
 builds the path out of pieces that never contain those words (a shell variable holding
@@ -47,7 +49,7 @@ READ_ONLY = frozenset(
 )
 # Writers dressed as readers: `find -execdir`, `rg --pre`, `sort -o out`...
 SHELL_TRICKS = re.compile(
-    r"[>;&|`<]|-exec(dir)?\b|-ok(dir)?\b|-delete\b|-fprint|-fls\b|--output\b|--pre\b"
+    r"[>;&|`<\n\r]|-exec(dir)?\b|-ok(dir)?\b|-delete\b|-fprint|-fls\b|--output\b|--pre\b"
     r"|--in-place"
 )
 OUTPUT_FLAG = re.compile(r"(^|\s)-o\b|(^|\s)-[a-zA-Z]*o\b")
@@ -55,8 +57,13 @@ OUTPUT_FLAG_COMMANDS = frozenset({"sort", "tree"})
 # Harmless redirections that are no write at all.
 HARMLESS = re.compile(r"\s*(2>\s*/dev/null|2>&1|&>\s*/dev/null|>\s*/dev/null)")
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
-# What a command that may touch the skills folder looks like, however it is spelled.
-FOLDER_WORDS = ("skil", ".openjarvis")
+# A shell word that is a path: split it at the separators the shell would.
+SEPARATORS = re.compile(r"[\s=;|&()<>,{}]+")
+GLOB = frozenset("?*[]")
+# Plain commands that only read, by their sub-command (`git log`, `git diff`...).
+READ_ONLY_GIT = frozenset(
+    "log show diff status blame ls-files rev-parse describe shortlog".split()
+)
 
 
 def _inside(path: str, root: Path) -> Optional[tuple[str, ...]]:
@@ -93,11 +100,36 @@ def normalise(command: str) -> str:
     return re.sub(r"/(\.?/)+", "/", text).lower()
 
 
+def _is_skills_part(part: str) -> bool:
+    return part in ("skills", "skill.md") or ("skil" in part and bool(GLOB & set(part)))
+
+
+def concerns_folder(text: str) -> bool:
+    """Does this text name the skills folder as a PATH, however it is spelled?
+
+    Whole path components are looked at (``skills``, ``skill.md``, a glob such as
+    ``skil?``, ``.openjarvis`` followed by ``memory`` or a glob), not any word that
+    contains ``skil``: ``git add memory_skills.py`` or ``grep skills src`` are not."""
+    flat = normalise(text)
+    for word in SEPARATORS.split(flat):
+        parts = word.split("/")
+        if len(parts) < 2:
+            continue
+        if any(_is_skills_part(part) for part in parts):
+            return True
+        for i, part in enumerate(parts[:-1]):
+            if part.startswith(".openjarvis") or part.startswith(".open"):
+                nxt = parts[i + 1]
+                if nxt.startswith("memory") or bool(GLOB & set(nxt)) or nxt == "":
+                    return True
+    return False
+
+
 def names_folder(command: str, root: Path, cwd: str = "") -> bool:
     """Does this command (or the folder it runs in) concern the skills folder?"""
-    flat = normalise(command)
-    if any(word in flat for word in FOLDER_WORDS):
+    if concerns_folder(command):
         return True
+    flat = normalise(command)
     for known in (str(root), os.path.realpath(root)):
         if known.lower() in flat:
             return True
@@ -116,7 +148,11 @@ def bash_is_read_only(command: str) -> bool:
     if SHELL_TRICKS.search(plain):
         return False
     words = plain.split()
-    if not words or words[0] not in READ_ONLY:
+    if not words:
+        return False
+    if words[0] == "git":
+        return len(words) > 1 and words[1] in READ_ONLY_GIT
+    if words[0] not in READ_ONLY:
         return False
     if words[0] in OUTPUT_FLAG_COMMANDS and OUTPUT_FLAG.search(plain):
         return False
@@ -171,7 +207,7 @@ def main() -> int:
     except Exception:  # noqa: BLE001 - a hook failure must not stop a window, but...
         # ...never fail open on something that names the skills folder: ask.
         try:
-            if any(word in normalise(raw) for word in FOLDER_WORDS):
+            if concerns_folder(raw):
                 print(json.dumps(_ask("The skills guard could not check this call.")))
         except Exception:  # noqa: BLE001
             pass
