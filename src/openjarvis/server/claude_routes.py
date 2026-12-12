@@ -106,9 +106,9 @@ def find_claude() -> Optional[str]:
     return None
 
 
-def _hook_command(name: str) -> str:
+def _hook_command(name: str, *args: str) -> str:
     script = Path(__file__).resolve().parent / "hooks" / name
-    return " ".join(shlex.quote(part) for part in (sys.executable, str(script)))
+    return " ".join(shlex.quote(part) for part in (sys.executable, str(script), *args))
 
 
 def pr_gate_settings() -> dict[str, Any]:
@@ -120,11 +120,15 @@ def pr_gate_settings() -> dict[str, Any]:
     """
 
     def entry(
-        name: str, matcher: str | None = None, timeout: int = 10
+        name: str, matcher: str | None = None, timeout: int = 10, args: tuple = ()
     ) -> dict[str, Any]:
         item: dict[str, Any] = {
             "hooks": [
-                {"type": "command", "command": _hook_command(name), "timeout": timeout}
+                {
+                    "type": "command",
+                    "command": _hook_command(name, *args),
+                    "timeout": timeout,
+                }
             ]
         }
         if matcher is not None:
@@ -132,15 +136,22 @@ def pr_gate_settings() -> dict[str, Any]:
         return item
 
     limits = "subagent_limits.py"
+    # The owner's general rules, handed over again at every message that follows a
+    # change and to every sub-agent (the system prompt is frozen at the first message).
+    rules = (
+        str(repo_memory.general_rules_path()),
+        str(repo_memory.memory_root() / ".rules_seen.json"),
+    )
     return {
         "hooks": {
+            "UserPromptSubmit": [entry("general_rules.py", args=rules)],
             "PreToolUse": [
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
                 entry("browser_gate.py", "mcp__playwright__.*"),
             ],
             "PostToolUse": [entry(limits)],
-            "SubagentStart": [entry(limits)],
+            "SubagentStart": [entry(limits), entry("general_rules.py", args=rules)],
             "SubagentStop": [entry(limits)],
         }
     }
