@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from collections import deque
@@ -49,6 +50,7 @@ from typing import Any, Mapping, Optional
 import httpx
 from fastapi import APIRouter, Request
 
+from openjarvis.security.credential_stripper import CredentialStripper
 from openjarvis.server import integrations, jarvis_policy, journal
 from openjarvis.server.claude_routes import (
     EDIT_TOOLS,
@@ -81,6 +83,40 @@ HELP = (
     "/new     start a fresh conversation\n"
     "/help    this text"
 )
+
+
+# What an answer must never carry to the phone: the stripper's patterns (API keys,
+# AWS, GitHub, Slack, Bearer) plus the formats it misses.
+_MORE_SECRETS = [
+    (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"), "telegram_token"),
+    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "github_token"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"), "github_token"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "slack_token"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), "google_key"),
+    (re.compile(r"\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}"), "jwt"),
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "private_key",
+    ),
+]
+_ASSIGNED_SECRET = re.compile(
+    r"(?i)\b([\w-]*(?:api[_-]?key|secret|token|passw(?:or)?d)[\w-]*)(\s*[=:]\s*)"
+    r"[\"']?([^\s\"']{8,})"
+)
+
+
+def scrub(text: str, known: tuple[str, ...] = ()) -> str:
+    """Hide secrets in a text before it goes to Telegram."""
+    for value in known:
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    text = CredentialStripper().strip(text)
+    for pattern, label in _MORE_SECRETS:
+        text = pattern.sub(f"[REDACTED:{label}]", text)
+    return _ASSIGNED_SECRET.sub(r"\1\2[REDACTED]", text)
 
 
 @dataclass
@@ -706,7 +742,7 @@ class PhoneBridge:
                 answer[:MAX_RELAY_CHARS].rstrip()
                 + "\n… (shortened, the rest is in the app)"
             )
-        body = f"📂 {name} — {head}\n\n{answer}"
+        body = f"📂 {name} — {head}\n\n{scrub(answer, (self.cfg.token,))}"
         if turn.files:
             shown = ", ".join(turn.files[:8])
             more = f" (+{len(turn.files) - 8})" if len(turn.files) > 8 else ""

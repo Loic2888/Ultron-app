@@ -664,6 +664,42 @@ class TestOwnerTasks:
         env = {**base, "OPENULTRON_PHONE_WINDOW_SECONDS": "600"}
         assert pb.PhoneConfig.from_env(env).window_timeout == 600.0
 
+    def test_secrets_never_reach_the_phone(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            leak = (
+                "key sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 and "
+                "ghp_" + "a" * 36 + " and OPENAI_API_KEY=abcd1234efgh5678\n"
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkq\n"
+                "-----END RSA PRIVATE KEY-----\n"
+                f"bot {TOKEN} and 123456789:" + "A" * 35 + " done"
+            )
+            await win.push(done(leak))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            text = fake.sent()[0]
+            for secret in (
+                "sk-ant-api03",
+                "ghp_aaaa",
+                "abcd1234efgh5678",
+                "MIIEvQIBADANBgkq",
+                "SECRET-TOKEN-VALUE",
+                "123456789:AAAA",
+            ):
+                assert secret not in text, secret
+            assert "[REDACTED" in text and "OPENAI_API_KEY=[REDACTED]" in text
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_scrub_leaves_ordinary_text_alone(self):
+        text = "Fixed the token handling in auth.py; see the password policy docs."
+        assert pb.scrub(text) == text
+        assert pb.scrub("token: short") == "token: short"
+
     def test_a_closed_window_ends_its_relay(self):
         async def go():
             bridge, fake = make()
