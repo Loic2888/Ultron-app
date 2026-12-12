@@ -577,6 +577,33 @@ class TestOwnerTasks:
 
         asyncio.run(go())
 
+    def test_relays_stop_at_the_hourly_limit_with_one_notice(self):
+        now = [1000.0]
+
+        async def go():
+            bridge, fake = make(max_per_hour=3)
+            bridge.clock = lambda: now[0]
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            for n in range(6):
+                await win.push(USER, done(f"answer {n}"))
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 4)
+            await asyncio.sleep(0.3)
+            sent = fake.sent()
+            assert [t.startswith("📂") for t in sent] == [True, True, True, False]
+            assert (
+                "Relay paused" in sent[3] and len(sent) == 4
+            )  # one notice, then silence
+            # an hour later the relay speaks again
+            now[0] += 3601
+            await win.push(USER, done("answer later"))
+            await settle(bridge, fake, lambda: "answer later" in " ".join(fake.sent()))
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
     def test_a_closed_window_ends_its_relay(self):
         async def go():
             bridge, fake = make()

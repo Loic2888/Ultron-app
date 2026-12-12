@@ -240,6 +240,8 @@ class PhoneBridge:
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
         self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
+        self.relay_at: deque[float] = deque()  # when each relay message was sent
+        self.relay_notice_at: Optional[float] = None
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
         self.stt: Any = None  # local speech-to-text, loaded on the first voice message
@@ -557,7 +559,29 @@ class PhoneBridge:
             self.watchers.pop(window.id, None)
 
     async def _say_safe(self, text: str) -> None:
-        """Send to the owner; a Telegram failure is logged, never fatal to a relay."""
+        """Send a relay message to the owner, within the hourly limit.
+
+        A Telegram failure is logged and never ends a relay. Past the limit
+        (the same number as the owner's own messages per hour) the owner is told
+        once, then nothing is sent until the hour has passed: the answers stay in
+        the app."""
+        now = self.clock()
+        while self.relay_at and now - self.relay_at[0] > 3600:
+            self.relay_at.popleft()
+        if len(self.relay_at) >= self.cfg.max_per_hour:
+            if self.relay_notice_at is None or now - self.relay_notice_at > 3600:
+                self.relay_notice_at = now
+                text = (
+                    f"Relay paused: {self.cfg.max_per_hour} messages from your "
+                    "windows in the last hour. Their answers stay in the app."
+                )
+            else:
+                journal.log(
+                    "phone", "Relais Telegram : message retenu (limite horaire)"
+                )
+                return
+        else:
+            self.relay_at.append(now)
         try:
             await self.say(text)
         except TelegramError as exc:
