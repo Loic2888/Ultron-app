@@ -251,7 +251,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `OPENULTRON_PHONE_BOT_TOKEN` et `OPENULTRON_PHONE_OWNER_ID` (anciens noms
    `OPENJARVIS_PHONE_*` acceptés en repli ; les deux préfixes sont retirés des
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
-   Jarvis dédiée ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
+   Jarvis dédiée (modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
    sont renvoyées toutes seules sur Telegram** (`follow_window` / `_relay` dans `phone_bridge.py`,
    appelé par `POST /v1/jarvis/tool` après `new_claude_tab` / `send_prompt` — seulement pour la
    session Ultron du robot, pas pour le panneau de l'app ; une réponse par tour, nom du repo,

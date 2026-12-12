@@ -117,6 +117,8 @@ Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
 `OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`,
 `OPENULTRON_PHONE_WINDOW_SECONDS` (durée maximale d'un tour d'une fenêtre lancée depuis le
 téléphone, 30 min par défaut : au-delà, la fenêtre est interrompue et tu es prévenu).
+`OPENULTRON_PHONE_MODEL` (modèle qui répond sur le téléphone ; **`claude-sonnet-5-5`** par défaut ;
+`/status` affiche le modèle réellement utilisé).
 
 ### Ce que Telegram voit
 

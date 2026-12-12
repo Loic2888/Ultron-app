@@ -71,6 +71,8 @@ MAX_VOICE_BYTES = 8 * 1024 * 1024
 # in the app).
 WINDOW_SLOW_SECONDS = 120.0
 MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
+# The model that answers on the phone (``OPENULTRON_PHONE_MODEL`` changes it).
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 HELP = (
     "Ultron on your phone.\n\n"
@@ -141,6 +143,7 @@ class PhoneConfig:
     week_stop: float = 0.95
     turn_timeout: float = 900.0
     window_timeout: float = 1800.0  # longest turn of a window started from the phone
+    model: str = DEFAULT_MODEL
     api_base: str = TELEGRAM_API
 
     @classmethod
@@ -175,6 +178,7 @@ class PhoneConfig:
             max_text=int(number("MAX_TEXT", 2000)),
             turn_timeout=number("TURN_SECONDS", 900.0),
             window_timeout=number("WINDOW_SECONDS", 1800.0),
+            model=lookup("MODEL") or DEFAULT_MODEL,
         )
 
 
@@ -284,6 +288,7 @@ class PhoneBridge:
         self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
         self.relay_at: deque[float] = deque()  # when each relay message was sent
         self.relay_notice_at: Optional[float] = None
+        self.model_in_use: Optional[str] = None  # what `claude` says it runs
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
         self.stt: Any = None  # local speech-to-text, loaded on the first voice message
@@ -446,6 +451,7 @@ class PhoneBridge:
         left = max(0, self.cfg.max_per_hour - self._recent())
         return (
             f"{'Working' if busy else 'Idle'}.\n"
+            f"Model: {self.model_in_use or self.cfg.model}.\n"
             f"Subscription: 5 h window {pct(self.usage['five_hour'])}, "
             f"7 days {pct(self.usage['seven_day'])}.\n"
             f"Screen on the PC: {screen_text}.\n"
@@ -509,7 +515,7 @@ class PhoneBridge:
                 manager_of(self.app),
                 cwd=self.home,
                 mode="auto",
-                model=None,
+                model=self.cfg.model,
                 resume=None,
                 kind="jarvis",
                 api_port=int(port),
@@ -781,6 +787,10 @@ class PhoneBridge:
                 if isinstance(block, dict) and block.get("type") == "text":
                     if str(block.get("text", "")).strip():
                         texts.append(str(block["text"]).strip())
+        elif kind == "system" and event.get("subtype") == "init":
+            model = event.get("model")
+            if isinstance(model, str) and model:
+                self.model_in_use = model
         elif kind == "rate_limit_event":
             windows = ((event.get("rate_limit_info") or {}).get("unifiedWindows")) or {}
             for name in ("five_hour", "seven_day"):
@@ -921,6 +931,7 @@ def create_phone_router() -> Any:
             "max_per_hour": cfg.max_per_hour if cfg else None,
             "max_text": cfg.max_text if cfg else None,
             "turn_seconds": cfg.turn_timeout if cfg else None,
+            "model": cfg.model if cfg else None,
             "five_hour_stop": cfg.five_hour_stop if cfg else None,
             "week_stop": cfg.week_stop if cfg else None,
         }
