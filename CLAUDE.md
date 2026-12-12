@@ -257,7 +257,10 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    session Ultron du robot, pas pour le panneau de l'app ; une réponse par tour, nom du repo,
    fichiers modifiés, une ligne si la fenêtre attend une approbation ou travaille depuis 2 min ;
    secrets masqués avant l'envoi, même plafond horaire que tes messages (avis unique puis silence),
-   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ; approbations par boutons ; plafonds : 40 messages/h, 2000
+   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS` ;
+   **suite recommandée** avec chaque réponse — `prompt_suggestion` de `claude` ou une courte demande à `claude`
+   (`phone_next_step.py`) — boutons « Yes, do it » / « Something else » et mot « oui », jamais de bouton pour
+   une suite sensible, `OPENULTRON_PHONE_SUGGEST=off` pour couper) ; approbations par boutons ; plafonds : 40 messages/h, 2000
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**

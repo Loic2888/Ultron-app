@@ -113,9 +113,20 @@ fenêtre attend une approbation (à donner pour l'instant sur le PC). Les répon
 sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : il continue
 même si sa session s'arrête.
 
+**Suite recommandée** : chaque réponse relayée se termine par « ➡️ Next: … », la suite que
+Claude Code suggère (`prompt_suggestion`) ou, à défaut, une courte demande à `claude` (même
+modèle que le robot, sans outil, rien d'enregistré) qui propose **une** consigne à partir de ta
+demande et de la réponse. Deux boutons : **Yes, do it** envoie la consigne à la même fenêtre
+(mêmes plafonds que tes messages ; refusé si la fenêtre travaille, attend une approbation ou est
+fermée), **Something else** l'écarte. Répondre « oui » (ou « yes », « go », « vas-y »…) fait la
+même chose pour la dernière suite proposée. Pas de bouton quand la suite touche à ce que tu dois
+décider toi-même (suppression, push, fusion, déploiement, envoi de mail, création de repo) ; pas de
+suite après une erreur. Pas de demande supplémentaire quand l'abonnement approche des seuils.
+Se coupe avec `OPENULTRON_PHONE_SUGGEST=off`.
+
 Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
 `OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`,
-`OPENULTRON_PHONE_WINDOW_SECONDS` (durée maximale d'un tour d'une fenêtre lancée depuis le
+`OPENULTRON_PHONE_SUGGEST` (`off` : plus de suite recommandée), `OPENULTRON_PHONE_WINDOW_SECONDS` (durée maximale d'un tour d'une fenêtre lancée depuis le
 téléphone, 30 min par défaut : au-delà, la fenêtre est interrompue et tu es prévenu).
 `OPENULTRON_PHONE_MODEL` (modèle qui répond sur le téléphone ; **`claude-sonnet-5-5`** par défaut ;
 `/status` affiche le modèle réellement utilisé).

@@ -51,7 +51,7 @@ import httpx
 from fastapi import APIRouter, Request
 
 from openjarvis.security.credential_stripper import CredentialStripper
-from openjarvis.server import integrations, jarvis_policy, journal
+from openjarvis.server import integrations, jarvis_policy, journal, phone_next_step
 from openjarvis.server.claude_routes import (
     EDIT_TOOLS,
     SessionLimit,
@@ -70,6 +70,13 @@ MAX_VOICE_BYTES = 8 * 1024 * 1024
 # long, and never send more than this many characters of one answer (the rest is
 # in the app).
 WINDOW_SLOW_SECONDS = 120.0
+# How long to wait for claude's own prompt_suggestion before asking for one.
+SUGGESTION_WAIT_SECONDS = 3.0
+SUGGESTION_LIFETIME_SECONDS = 3600.0
+MAX_SUGGESTIONS = 20
+YES_WORDS = frozenset(
+    {"oui", "yes", "ok", "go", "vas-y", "vasy", "fais-le", "faisle", "do it", "yep"}
+)
 MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
 # The model that answers on the phone (``OPENULTRON_PHONE_MODEL`` changes it).
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -131,6 +138,9 @@ class _Turn:
     limit: Optional[asyncio.Task] = None  # stops a phone turn that runs too long
     seq: int = -1  # seq of the user message that started the turn being followed
     remote: set[int] = field(default_factory=set)  # user messages sent from the phone
+    prompt: str = ""  # the message that started the turn
+    suggestion: str = ""  # claude's own prompt_suggestion for this turn
+    sug_event: Optional[asyncio.Event] = None  # set when that suggestion arrives
 
 
 @dataclass(frozen=True)
@@ -143,6 +153,7 @@ class PhoneConfig:
     week_stop: float = 0.95
     turn_timeout: float = 900.0
     window_timeout: float = 1800.0  # longest turn of a window started from the phone
+    suggestions: bool = True  # add a next step to each relayed answer
     model: str = DEFAULT_MODEL
     api_base: str = TELEGRAM_API
 
@@ -178,6 +189,7 @@ class PhoneConfig:
             max_text=int(number("MAX_TEXT", 2000)),
             turn_timeout=number("TURN_SECONDS", 900.0),
             window_timeout=number("WINDOW_SECONDS", 1800.0),
+            suggestions=lookup("SUGGEST").lower() not in ("0", "off", "false", "no"),
             model=lookup("MODEL") or DEFAULT_MODEL,
         )
 
@@ -288,6 +300,10 @@ class PhoneBridge:
         self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
         self.relay_at: deque[float] = deque()  # when each relay message was sent
         self.relay_notice_at: Optional[float] = None
+        self.suggestions: dict[str, dict[str, Any]] = {}  # token -> next step offered
+        self.sends: set[asyncio.Task] = set()  # answers being composed and sent
+        self.last_suggestion: Optional[str] = None
+        self.recommender = phone_next_step.recommend  # replaced in tests
         self.model_in_use: Optional[str] = None  # what `claude` says it runs
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
@@ -438,6 +454,11 @@ class PhoneBridge:
             return await self.say("Fresh conversation. What now?")
         if command:
             return await self.say("Unknown command.\n\n" + HELP)
+        if (
+            self.last_suggestion in self.suggestions
+            and text.strip().strip(" .!").lower() in YES_WORDS
+        ):
+            return await self.say(await self._use_suggestion(self.last_suggestion))
         await self._task(text)
 
     def _status(self) -> str:
@@ -527,9 +548,10 @@ class PhoneBridge:
         return self.session
 
     async def stop_relays(self) -> None:
-        for task in list(self.watchers.values()):
+        for task in [*self.watchers.values(), *self.sends]:
             task.cancel()
         self.watchers.clear()
+        self.sends.clear()
 
     async def _drop_session(self) -> None:
         if self.timer:
@@ -635,13 +657,15 @@ class PhoneBridge:
             self.watchers.pop(window.id, None)
             self.turns.pop(window.id, None)
 
-    async def _say_safe(self, text: str) -> None:
+    async def _say_safe(
+        self, text: str, buttons: Optional[list[list[dict]]] = None
+    ) -> Optional[int]:
         """Send a relay message to the owner, within the hourly limit.
 
         A Telegram failure is logged and never ends a relay. Past the limit
         (the same number as the owner's own messages per hour) the owner is told
         once, then nothing is sent until the hour has passed: the answers stay in
-        the app."""
+        the app. Returns the id of the last message sent (where the buttons are)."""
         now = self.clock()
         while self.relay_at and now - self.relay_at[0] > 3600:
             self.relay_at.popleft()
@@ -652,20 +676,26 @@ class PhoneBridge:
                     f"Relay paused: {self.cfg.max_per_hour} messages from your "
                     "windows in the last hour. Their answers stay in the app."
                 )
+                buttons = None
             else:
                 journal.log(
                     "phone", "Relais Telegram : message retenu (limite horaire)"
                 )
-                return
+                return None
         else:
             self.relay_at.append(now)
         try:
-            await self.say(text)
+            parts = chunks(text)
+            for part in parts[:-1]:
+                await self.api.send(self.cfg.owner_id, part)
+            sent = await self.api.send(self.cfg.owner_id, parts[-1], buttons)
+            return (sent or {}).get("message_id")
         except TelegramError as exc:
             logger.warning("phone bridge: could not send a relay message: %s", exc)
             journal.log(
                 "phone", f"Relais Telegram : envoi échoué ({exc})", level="warn"
             )
+            return None
 
     async def _on_window_event(self, window, name: str, event: dict, turn: _Turn):
         kind = event.get("type")
@@ -675,6 +705,9 @@ class PhoneBridge:
                 turn.texts.clear()
                 turn.files.clear()
                 turn.seq = event["seq"]
+                turn.prompt = str(event.get("text") or "")
+                turn.suggestion = ""
+                turn.sug_event = asyncio.Event()
                 for task in (turn.slow, turn.limit):
                     if task:
                         task.cancel()
@@ -690,6 +723,10 @@ class PhoneBridge:
                 )
             elif what == "process_exit" and event.get("during_turn"):
                 await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
+        elif kind == "prompt_suggestion":
+            turn.suggestion = str(event.get("suggestion") or "").strip()
+            if turn.sug_event is not None:
+                turn.sug_event.set()
         elif kind == "assistant" and not event.get("replayed"):
             for block in (event.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
@@ -714,7 +751,13 @@ class PhoneBridge:
                 if task:
                     task.cancel()
             turn.slow = turn.limit = None
-            await self._send_window_answer(name, event, turn)
+            task = asyncio.create_task(
+                self._send_window_answer(
+                    window, name, event, list(turn.texts), list(turn.files), turn
+                )
+            )
+            self.sends.add(task)
+            task.add_done_callback(self.sends.discard)
             turn.texts.clear()
             turn.files.clear()
 
@@ -732,10 +775,18 @@ class PhoneBridge:
         except asyncio.CancelledError:
             pass
 
-    async def _send_window_answer(self, name: str, event: dict, turn: _Turn) -> None:
+    async def _send_window_answer(
+        self,
+        window,
+        name: str,
+        event: dict,
+        texts: list[str],
+        files: list[str],
+        turn: _Turn,
+    ) -> None:
         failed = event.get("is_error") is True
         answer = event.get("result") if isinstance(event.get("result"), str) else ""
-        answer = answer.strip() or "\n\n".join(turn.texts)
+        answer = answer.strip() or "\n\n".join(texts)
         if failed and event.get("subtype") == "error_during_execution" and not answer:
             head, answer = "stopped", "Interrupted."
         elif failed:
@@ -748,13 +799,114 @@ class PhoneBridge:
                 answer[:MAX_RELAY_CHARS].rstrip()
                 + "\n… (shortened, the rest is in the app)"
             )
-        body = f"📂 {name} — {head}\n\n{scrub(answer, (self.cfg.token,))}"
-        if turn.files:
-            shown = ", ".join(turn.files[:8])
-            more = f" (+{len(turn.files) - 8})" if len(turn.files) > 8 else ""
-            body += f"\n\nFiles changed ({len(turn.files)}): {shown}{more}"
+        answer = scrub(answer, (self.cfg.token,))
+        body = f"📂 {name} — {head}\n\n{answer}"
+        if files:
+            shown = ", ".join(files[:8])
+            more = f" (+{len(files) - 8})" if len(files) > 8 else ""
+            body += f"\n\nFiles changed ({len(files)}): {shown}{more}"
+        buttons = None
+        suggestion = ""
+        if head == "done" and self.cfg.suggestions:
+            suggestion = await self._next_step(turn, answer, files)
+        token = ""
+        if suggestion:
+            suggestion = scrub(suggestion, (self.cfg.token,))
+            body += f"\n\n➡️ Next: {suggestion}"
+            if phone_next_step.is_sensitive(suggestion):
+                body += "\n(Tell me yourself if you want it: it needs your decision.)"
+            else:
+                token = secrets.token_hex(4)
+                buttons = [
+                    [
+                        {"text": "Yes, do it", "callback_data": f"s:{token}"},
+                        {"text": "Something else", "callback_data": f"x:{token}"},
+                    ]
+                ]
         journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
-        await self._say_safe(body)
+        message_id = await self._say_safe(body, buttons)
+        if token:
+            self._remember_suggestion(token, window, name, suggestion, message_id)
+
+    async def _next_step(self, turn: _Turn, answer: str, files: list[str]) -> str:
+        """claude's own suggestion if it arrives in a moment, else a side request."""
+        event = turn.sug_event
+        if event is not None:
+            try:
+                await asyncio.wait_for(event.wait(), SUGGESTION_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+        if turn.suggestion:
+            return turn.suggestion
+        five = self.usage["five_hour"]
+        week = self.usage["seven_day"]
+        if (five is not None and five >= self.cfg.five_hour_stop) or (
+            week is not None and week >= self.cfg.week_stop
+        ):
+            return ""  # the subscription is nearly used up: no extra request
+        try:
+            return await self.recommender(
+                turn.prompt, answer, files, model=self.cfg.model
+            )
+        except Exception:  # noqa: BLE001 - a missing hint must never lose the answer
+            logger.exception("phone bridge: could not build a next step")
+            return ""
+
+    def _remember_suggestion(
+        self, token: str, window, name: str, text: str, message_id: Optional[int]
+    ) -> None:
+        now = self.clock()
+        for old in [
+            t
+            for t, e in self.suggestions.items()
+            if now - e["at"] > SUGGESTION_LIFETIME_SECONDS
+        ]:
+            del self.suggestions[old]
+        while len(self.suggestions) >= MAX_SUGGESTIONS:
+            del self.suggestions[next(iter(self.suggestions))]
+        self.suggestions[token] = {
+            "window": window,
+            "name": name,
+            "text": text,
+            "message_id": message_id,
+            "at": now,
+        }
+        self.last_suggestion = token
+
+    async def _use_suggestion(self, token: str) -> str:
+        """Send a next step to its window. Returns a short answer for the owner."""
+        entry = self.suggestions.get(token)
+        if entry is None or self.clock() - entry["at"] > SUGGESTION_LIFETIME_SECONDS:
+            self.suggestions.pop(token, None)
+            return "This suggestion is no longer available."
+        window = entry["window"]
+        if window.closed:
+            return "That window is closed."
+        if getattr(window, "pending", None):
+            return "Answer the approval in that window first."
+        if window.busy:
+            return "That window is still working."
+        if self._recent() >= self.cfg.max_per_hour:
+            return (
+                f"Hourly limit reached ({self.cfg.max_per_hour} messages). Try later."
+            )
+        five, week = self.usage["five_hour"], self.usage["seven_day"]
+        if (five is not None and five >= self.cfg.five_hour_stop) or (
+            week is not None and week >= self.cfg.week_stop
+        ):
+            return "Remote tasks are paused: the subscription is nearly used up."
+        try:
+            await window.send(entry["text"])
+        except Exception as exc:  # noqa: BLE001
+            detail = getattr(exc, "detail", None) or str(exc) or type(exc).__name__
+            return f"Could not send: {detail}"
+        self.suggestions.pop(token, None)
+        if self.last_suggestion == token:
+            self.last_suggestion = None
+        self.sent_at.append(self.clock())
+        await self.follow_window(window, window.cwd)
+        journal.log("phone", f"Relais Telegram : suite envoyée à {entry['name']}")
+        return f"Sent to {entry['name']}."
 
     # ---- what Ultron says ---------------------------------------------------------
 
@@ -860,9 +1012,25 @@ class PhoneBridge:
             detail = str(event.get("stderr") or "").strip()
             await self.say(f"Ultron stopped unexpectedly. {detail}".strip())
 
+    async def _on_suggestion_button(self, cb: dict, verb: str, token: str) -> None:
+        entry = self.suggestions.get(token)
+        if verb == "x":
+            self.suggestions.pop(token, None)
+            answer = "OK, tell me what you want instead."
+        else:
+            answer = await self._use_suggestion(token)
+        await self.api.answer_callback(cb.get("id", ""), answer)
+        if entry and entry.get("message_id") and token not in self.suggestions:
+            try:
+                await self.api.clear_buttons(self.cfg.owner_id, entry["message_id"])
+            except TelegramError:
+                pass
+
     async def _on_button(self, cb: dict) -> None:
         data = str(cb.get("data") or "")
         verb, _, token = data.partition(":")
+        if verb in ("s", "x"):
+            return await self._on_suggestion_button(cb, verb, token)
         card = self.cards.get(token)
         if verb not in ("y", "n") or card is None:
             return await self.api.answer_callback(

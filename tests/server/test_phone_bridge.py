@@ -18,6 +18,12 @@ from fastapi import FastAPI
 from openjarvis.server import phone_bridge as pb
 from tests.server.test_claude_routes import home  # noqa: F401  (fixture)
 
+
+@pytest.fixture(autouse=True)
+def quick_suggestion_wait(monkeypatch):
+    monkeypatch.setattr(pb, "SUGGESTION_WAIT_SECONDS", 0.05)
+
+
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX only")
 
 OWNER = 4242
@@ -87,6 +93,12 @@ class FakeWindow:
         self.cond = asyncio.Condition()
         self.busy = True
         self.interrupted = False
+        self.pending: dict = {}
+        self.sent: list[str] = []
+
+    async def send(self, text, images=None):
+        self.sent.append(text)
+        self.busy = True
 
     async def interrupt(self):
         self.interrupted = True
@@ -222,7 +234,13 @@ def make(app=None, **cfg):
         TOKEN, client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     )
     config = pb.PhoneConfig(token=TOKEN, owner_id=OWNER, **cfg)
-    return pb.PhoneBridge(app, config, api, home=None), fake
+    bridge = pb.PhoneBridge(app, config, api, home=None)
+
+    async def no_advice(prompt, answer, files, model=None):
+        return ""
+
+    bridge.recommender = no_advice  # never start a real `claude` from a test
+    return bridge, fake
 
 
 async def settle(bridge, fake, until, secs=10):
@@ -719,6 +737,286 @@ class TestOwnerTasks:
         assert pb.scrub(text) == text
         assert pb.scrub("token: short") == "token: short"
 
+    # ---- the next step sent with an answer (ticket 52) ---------------------------
+
+    def _tokens(self, fake):
+        card = fake.last_card()
+        row = card["reply_markup"]["inline_keyboard"][0]
+        return {b["callback_data"].split(":")[0]: b["callback_data"] for b in row}
+
+    def test_claudes_own_suggestion_is_sent_with_buttons(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(
+                {"type": "jarvis", "kind": "user_message", "text": "fix the bug"}
+            )
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Fixed."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            text = fake.sent()[0]
+            assert "Fixed." in text and "➡️ Next: Run the tests" in text
+            buttons = self._tokens(fake)
+            assert set(buttons) == {"s", "x"}
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_suggestion_arriving_just_after_the_result_is_waited_for(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(done("Done."))
+            await asyncio.sleep(0.01)
+            await win.push({"type": "prompt_suggestion", "suggestion": "Commit it"})
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert "➡️ Next: Commit it" in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_without_one_a_next_step_is_asked_for_from_the_request_and_answer(self):
+        async def go():
+            bridge, fake = make()
+            calls = []
+
+            async def advice(prompt, answer, files, model=None):
+                calls.append((prompt, answer, files, model))
+                return "Fix the lint errors"
+
+            bridge.recommender = advice
+            win = FakeWindow()
+            await win.push(
+                {"type": "jarvis", "kind": "user_message", "text": "add a login page"},
+                edit("/home/x/Ultron-app/src/login.py"),
+            )
+            await bridge.follow_window(win, "/home/x/Ultron-app")
+            await win.push(done("Login page added."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert calls == [
+                (
+                    "add a login page",
+                    "Login page added.",
+                    ["src/login.py"],
+                    bridge.cfg.model,
+                )
+            ]
+            assert "➡️ Next: Fix the lint errors" in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_no_next_step_after_an_error_or_when_nothing_is_advised(self):
+        async def go():
+            bridge, fake = make()
+            calls = []
+
+            async def advice(prompt, answer, files, model=None):
+                calls.append(1)
+                return ""
+
+            bridge.recommender = advice
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {
+                    "type": "result",
+                    "subtype": "error_max_turns",
+                    "is_error": True,
+                    "result": "Too many turns",
+                },
+                USER,
+                done("All good."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 2)
+            assert calls == [1]  # asked once, for the turn that finished
+            for text in fake.sent():
+                assert "Next:" not in text
+            assert "reply_markup" not in " ".join(str(c) for c in fake.calls)
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_sensitive_next_step_gets_no_button(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Push the branch"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert "➡️ Next: Push the branch" in fake.sent()[0]
+            assert fake.last_card() is None
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_yes_sends_the_suggestion_to_the_same_window_once(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            win.busy = False
+            yes = self._tokens(fake)["s"]
+            await bridge.handle_update(press(yes))
+            assert win.sent == ["Run the tests"]
+            assert any(m == "editMessageReplyMarkup" for m, _ in fake.calls)
+            await bridge.handle_update(press(yes))  # a second tap does nothing
+            assert win.sent == ["Run the tests"]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_yes_is_refused_while_the_window_works_or_waits_or_is_closed(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            yes = self._tokens(fake)["s"]
+            win.busy = True
+            await bridge.handle_update(press(yes))
+            win.busy, win.pending = False, {"r1": {}}
+            await bridge.handle_update(press(yes))
+            win.pending, win.closed = {}, True
+            await bridge.handle_update(press(yes))
+            assert win.sent == []
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_something_else_drops_the_suggestion(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            buttons = self._tokens(fake)
+            win.busy = False
+            await bridge.handle_update(press(buttons["x"]))
+            await bridge.handle_update(press(buttons["s"]))
+            assert win.sent == []
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_word_yes_accepts_the_latest_suggestion(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            win.busy = False
+            await bridge.handle_update(msg("Oui !"))
+            assert win.sent == ["Run the tests"]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_yes_respects_the_hourly_limit_and_the_subscription(self):
+        async def go():
+            bridge, fake = make(max_per_hour=1)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "prompt_suggestion", "suggestion": "Run the tests"},
+                done("Done."),
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            win.busy = False
+            bridge.sent_at.append(bridge.clock())  # the one message of the hour is used
+            await bridge.handle_update(press(self._tokens(fake)["s"]))
+            assert win.sent == []
+            bridge.sent_at.clear()
+            bridge.usage["five_hour"] = 0.9
+            await bridge.handle_update(press(self._tokens(fake)["s"]))
+            assert win.sent == []
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_no_extra_request_when_disabled_or_the_subscription_is_low(self):
+        async def go(**cfg):
+            bridge, fake = make(**cfg)
+            calls = []
+
+            async def advice(prompt, answer, files, model=None):
+                calls.append(1)
+                return "x"
+
+            bridge.recommender = advice
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            return bridge, fake, win, calls
+
+        async def disabled():
+            bridge, fake, win, calls = await go(suggestions=False)
+            await win.push(done("Done."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert calls == [] and "Next:" not in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        async def low():
+            bridge, fake, win, calls = await go()
+            bridge.usage["five_hour"] = 0.9
+            await win.push(done("Done."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert calls == [] and "Next:" not in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(disabled())
+        asyncio.run(low())
+
+    def test_suggestions_can_be_turned_off_by_the_environment(self):
+        base = {"OPENULTRON_PHONE_BOT_TOKEN": "t", "OPENULTRON_PHONE_OWNER_ID": "77"}
+        assert pb.PhoneConfig.from_env(base).suggestions is True
+        off = {**base, "OPENULTRON_PHONE_SUGGEST": "off"}
+        assert pb.PhoneConfig.from_env(off).suggestions is False
+
     def test_a_closed_window_ends_its_relay(self):
         async def go():
             bridge, fake = make()
@@ -1161,3 +1459,66 @@ class TestVoice:
             return str(err.value)
 
         assert TOKEN not in asyncio.run(go())
+
+
+class TestNextStepModule:
+    def test_parse(self):
+        from openjarvis.server import phone_next_step as ns
+
+        assert ns.parse("  « Lance les tests »\n") == "Lance les tests"
+        assert (
+            ns.parse("AUCUNE") == ""
+            and ns.parse("aucune.") == ""
+            and ns.parse("") == ""
+        )
+        assert len(ns.parse("x" * 2000)) == ns.MAX_SUGGESTION_CHARS
+
+    def test_sensitive_steps(self):
+        from openjarvis.server import phone_next_step as ns
+
+        for text in (
+            "Push the branch",
+            "Supprime les anciens fichiers",
+            "Fais un git push --force",
+            "Déploie en production",
+            "Envoie un mail à Paul",
+            "Merge la PR",
+        ):
+            assert ns.is_sensitive(text), text
+        for text in ("Run the tests", "Lance les tests puis corrige le lint"):
+            assert not ns.is_sensitive(text), text
+
+    def test_the_prompt_carries_the_request_the_answer_and_the_files(self):
+        from openjarvis.server import phone_next_step as ns
+
+        text = ns.build_prompt("add login", "Added.", ["a.py", "b.py"])
+        assert "add login" in text and "Added." in text and "a.py, b.py" in text
+
+    @posix_only
+    def test_recommend_runs_a_small_claude_request(self, tmp_path, monkeypatch):
+        from openjarvis.server import phone_next_step as ns
+
+        script = tmp_path / "claude"
+        script.write_text(
+            "#!%s\nimport json, sys\n"
+            "args = sys.argv\n"
+            "assert '--tools' in args and '--no-session-persistence' in args\n"
+            "print(json.dumps({'result': 'Lance les tests', 'is_error': False}))\n"
+            % sys.executable
+        )
+        script.chmod(0o755)
+        monkeypatch.setenv("OPENJARVIS_CLAUDE_BIN", str(script))
+        out = asyncio.run(ns.recommend("do it", "done", [], model="claude-sonnet-5-5"))
+        assert out == "Lance les tests"
+
+    @posix_only
+    def test_recommend_gives_nothing_on_failure(self, tmp_path, monkeypatch):
+        from openjarvis.server import phone_next_step as ns
+
+        script = tmp_path / "claude"
+        script.write_text("#!%s\nprint('not json')\n" % sys.executable)
+        script.chmod(0o755)
+        monkeypatch.setenv("OPENJARVIS_CLAUDE_BIN", str(script))
+        assert asyncio.run(ns.recommend("a", "b", [])) == ""
+        monkeypatch.setenv("OPENJARVIS_CLAUDE_BIN", str(tmp_path / "missing"))
+        assert asyncio.run(ns.recommend("a", "b", [])) == ""
