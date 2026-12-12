@@ -19,7 +19,7 @@ except ImportError:  # Python 3.10 compatibility for local checks.
     import tomli as tomllib
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-LOCKFILES = {"uv.lock", "rust/Cargo.lock", "frontend/src-tauri/Cargo.lock"}
+LOCKFILES = {"uv.lock", "rust/Cargo.lock"}
 
 
 class AuditError(ValueError):

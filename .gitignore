@@ -74,7 +74,6 @@ desktop/dist/
 src/openjarvis/server/static/
 
 # Desktop (Tauri)
-frontend/src-tauri/target/
 
 # Worktrees
 .worktrees/
@@ -91,7 +90,6 @@ docs/superpowers/
 .claude/
 
 # Tauri auto-generated schemas
-**/src-tauri/gen/schemas/
 
 # NFS lock artifacts
 .nfs*

@@ -252,7 +252,6 @@ openjarvis-rust = { path = "rust/crates/openjarvis-python" }
 # must not duplicate platform binaries on every PyPI release.
 exclude = [
     "/desktop/src-tauri/binaries",
-    "/frontend/src-tauri/binaries",
 ]
 # The publishing workflow builds this UI before packaging. Keep its generated
 # files even though the directory is intentionally ignored by Git.
