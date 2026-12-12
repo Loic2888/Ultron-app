@@ -23,6 +23,7 @@ from openjarvis.server.digest_routes import create_digest_router
 from openjarvis.server.hub_routes import create_hub_router
 from openjarvis.server.jarvis_routes import create_jarvis_router
 from openjarvis.server.journal import create_journal_router
+from openjarvis.server.memory_skills import create_skills_router
 from openjarvis.server.phone_bridge import create_phone_router, install_phone_bridge
 from openjarvis.server.presence import create_presence_router, install_presence
 from openjarvis.server.repo_memory import create_repo_memory_router
@@ -471,6 +472,7 @@ def create_app(
     app.include_router(create_claude_router())
     app.include_router(create_journal_router())
     app.include_router(create_repo_memory_router())
+    app.include_router(create_skills_router())
     install_cleanup(app)
     install_phone_bridge(app)
     app.include_router(create_phone_router())

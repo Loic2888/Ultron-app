@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { LOG_PERIODS, TASK_PERIODS, formatStamp, journalQuery, repoName } from './journalApi';
+import { LOG_PERIODS, TASK_PERIODS, formatStamp, journalQuery, repoName, skillAuthor } from './journalApi';
 import { usageFromSaved } from './planUsage';
 
 describe('journal helpers', () => {
@@ -11,6 +11,14 @@ describe('journal helpers', () => {
   it('takes the last folder as the repo name', () => {
     expect(repoName('/home/u/OpenJarvis')).toBe('OpenJarvis');
     expect(repoName('/home/u/OpenJarvis/')).toBe('OpenJarvis');
+  });
+});
+
+describe('skillAuthor', () => {
+  it('says who made a skill', () => {
+    expect(skillAuthor('window')).toBe('a Claude Code window');
+    expect(skillAuthor('gandalf')).toBe('the gandalf agent');
+    expect(skillAuthor('')).toBe('unknown');
   });
 });
 
