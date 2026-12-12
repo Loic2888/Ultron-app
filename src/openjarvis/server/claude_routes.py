@@ -106,9 +106,9 @@ def find_claude() -> Optional[str]:
     return None
 
 
-def _hook_command(name: str) -> str:
+def _hook_command(name: str, *args: str) -> str:
     script = Path(__file__).resolve().parent / "hooks" / name
-    return " ".join(shlex.quote(part) for part in (sys.executable, str(script)))
+    return " ".join(shlex.quote(part) for part in (sys.executable, str(script), *args))
 
 
 def pr_gate_settings() -> dict[str, Any]:
@@ -120,11 +120,15 @@ def pr_gate_settings() -> dict[str, Any]:
     """
 
     def entry(
-        name: str, matcher: str | None = None, timeout: int = 10
+        name: str, matcher: str | None = None, timeout: int = 10, args: tuple = ()
     ) -> dict[str, Any]:
         item: dict[str, Any] = {
             "hooks": [
-                {"type": "command", "command": _hook_command(name), "timeout": timeout}
+                {
+                    "type": "command",
+                    "command": _hook_command(name, *args),
+                    "timeout": timeout,
+                }
             ]
         }
         if matcher is not None:
@@ -138,6 +142,13 @@ def pr_gate_settings() -> dict[str, Any]:
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
                 entry("browser_gate.py", "mcp__playwright__.*"),
+                # A skill that exists is never changed without Accept / Refuse, in any
+                # permission mode (`claude` would let some modes edit it alone).
+                entry(
+                    "skills_gate.py",
+                    "Write|Edit|MultiEdit|NotebookEdit",
+                    args=(str(memory_skills.skills_root()),),
+                ),
             ],
             "PostToolUse": [entry(limits)],
             "SubagentStart": [entry(limits)],

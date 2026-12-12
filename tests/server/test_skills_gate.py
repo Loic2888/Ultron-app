@@ -1,0 +1,125 @@
+"""The hook that makes changes to existing skills ask, in every permission mode."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+from openjarvis.server import claude_routes
+from openjarvis.server import memory_skills as ms
+from openjarvis.server.hooks import skills_gate as gate
+
+
+@pytest.fixture()
+def root(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    return ms.ensure_skills()
+
+
+def event(tool, path):
+    return {"tool_name": tool, "tool_input": {"file_path": str(path)}}
+
+
+def asks(answer):
+    return answer["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_editing_or_overwriting_an_existing_skill_asks(root):
+    skill = root / "tests" / "lancer" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: lancer\n---\n")
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert asks(gate.decide(event(tool, skill), root))
+    # adding a file to a finished skill, or a new category, or a bad name: ask too
+    assert asks(gate.decide(event("Write", skill.parent / "extra.md"), root))
+    assert asks(gate.decide(event("Write", root / "nouvelle" / "x" / "SKILL.md"), root))
+    assert asks(
+        gate.decide(event("Write", root / "tests" / "Bad Name" / "SKILL.md"), root)
+    )
+    assert asks(gate.decide(event("Write", root / "tests" / "x" / "run.py"), root))
+
+
+def test_a_new_skill_and_the_indexes_go_through(root):
+    assert (
+        gate.decide(event("Write", root / "tests" / "nouveau" / "SKILL.md"), root)
+        is None
+    )
+    assert gate.decide(event("Edit", root / "INDEX.md"), root) is None
+    assert gate.decide(event("Edit", root / "tests" / "INDEX.md"), root) is None
+    assert gate.decide(event("Edit", root / "inconnue" / "INDEX.md"), root) is not None
+
+
+def test_what_is_not_about_skills_is_left_alone(root, tmp_path):
+    assert gate.decide(event("Write", tmp_path / "repo" / "a.py"), root) is None
+    assert (
+        gate.decide({"tool_name": "Bash", "tool_input": {"command": "rm -rf"}}, root)
+        is None
+    )
+    assert (
+        gate.decide({"tool_name": "Write", "tool_input": {"file_path": "rel.md"}}, root)
+        is None
+    )
+    assert gate.decide({"tool_name": "Write", "tool_input": "x"}, root) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks")
+def test_a_link_into_the_skills_folder_is_seen(root, tmp_path):
+    skill = root / "tests" / "lancer" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("x")
+    link = tmp_path / "shortcut.md"
+    link.symlink_to(skill)
+    assert asks(gate.decide(event("Write", link), root))
+
+
+def test_same_rule_as_the_one_in_decide(root):
+    """`memory_skills.allows` (decide) and the hook must never drift apart."""
+    existing = root / "tests" / "lancer" / "SKILL.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("x")
+    paths = [
+        root / "tests" / "nouveau" / "SKILL.md",
+        root / "tests" / "nouveau" / "exemple.md",
+        existing,
+        existing.parent / "extra.md",
+        root / "INDEX.md",
+        root / "tests" / "INDEX.md",
+        root / "inconnue" / "INDEX.md",
+        root / "nouvelle" / "x" / "SKILL.md",
+        root / "tests" / "Bad Name" / "SKILL.md",
+        root / "tests" / "x.md",
+        root / "tests" / "a" / "b" / "SKILL.md",
+        root / "tests" / "x" / "run.py",
+    ]
+    for tool in ("Write", "Edit", "MultiEdit"):
+        for path in paths:
+            alone = ms.allows(tool, {"file_path": str(path)})
+            assert gate.may_write_alone(tool, str(path), root) == alone, (tool, path)
+
+
+def test_as_a_script_and_in_the_window_settings(root):
+    skill = root / "tests" / "lancer" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("x")
+    run = subprocess.run(
+        [sys.executable, gate.__file__, str(root)],
+        input=json.dumps(event("Edit", skill)),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    broken = subprocess.run(
+        [sys.executable, gate.__file__, str(root)],
+        input="nope",
+        capture_output=True,
+        text=True,
+    )
+    assert broken.returncode == 0 and broken.stdout == ""
+    hooks = claude_routes.pr_gate_settings()["hooks"]["PreToolUse"]
+    ours = [h for h in hooks if "skills_gate.py" in h["hooks"][0]["command"]]
+    assert ours and ours[0]["matcher"] == "Write|Edit|MultiEdit|NotebookEdit"
+    assert str(ms.skills_root()) in ours[0]["hooks"][0]["command"]
