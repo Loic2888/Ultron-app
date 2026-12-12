@@ -147,7 +147,9 @@ def with_files(text: str, files: list[dict[str, str]]) -> str:
         return text
     parts = [text] if text else []
     for f in files:
-        body = f["text"].replace("</attached_file", "<\\/attached_file")
+        # Any look-alike of the tag, in any case or spacing, is turned into plain text:
+        # a file can neither close its own tag nor open a second one.
+        body = re.sub(r"<(?=\s*/?\s*attached_file)", "&lt;", f["text"], flags=re.I)
         parts.append(f'<attached_file name="{f["name"]}">\n{body}\n</attached_file>')
     return "\n\n".join(parts)
 
@@ -1219,8 +1221,9 @@ def create_claude_router() -> APIRouter:
             raise HTTPException(status_code=400, detail="Empty message")
         if len(text) > MAX_PROMPT_CHARS:
             raise HTTPException(status_code=413, detail="Message too long")
-        if len(body.images) > MAX_IMAGES:
-            raise HTTPException(status_code=413, detail="Too many images")
+        if len(body.images) + len(body.files) > MAX_IMAGES:
+            # pictures and files share the same limit as the screen (5 together)
+            raise HTTPException(status_code=413, detail="Too many attachments (max 5)")
         for img in body.images:
             if img.media_type not in IMAGE_TYPES:
                 raise HTTPException(status_code=400, detail="Unsupported image type")
