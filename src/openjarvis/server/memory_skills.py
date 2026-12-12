@@ -35,6 +35,17 @@ SKILL_FILE = "SKILL.md"
 MAX_SKILL_BYTES = 60_000
 MAX_SKILLS = 2000
 
+# The general rule, written in the rules file of a new installation (the owner's own
+# file is never rewritten by the program) and repeated in the skills prompt.
+RULE_TEXT = (
+    "Quand tu fais quelque chose de NOUVEAU qui marche et qui se refera (une "
+    "procédure, pas une correction ponctuelle), crée un skill dans le dossier des "
+    "skills, rangé dans la bonne catégorie, sans demander. Si tu utilises un skill "
+    "mais dois le retravailler derrière, propose de l'améliorer : résume ce qui "
+    "change, Loïc valide par Accepter/Refuser ; ne modifie jamais un skill "
+    "existant sans cet accord."
+)
+
 # Starting categories (extensible: a new one is created with Accept / Refuse).
 SEED_CATEGORIES: dict[str, str] = {
     "git-et-pr": "git, branches, commits, pull requests, revues",
@@ -237,6 +248,12 @@ def prompt() -> str:
         "<catégorie>/<skill>/SKILL.md.\n"
         "Pour chercher : lis INDEX.md, choisis UNE catégorie, lis seulement son "
         "INDEX.md, puis ouvre le skill voulu. Ne lis jamais tout le dossier.\n"
+        "QUAND créer : seulement pour une procédure NOUVELLE qui a marché et qui "
+        "se refera, pas pour une correction ponctuelle ni à chaque message ; avant "
+        "de créer, cherche si un skill existe déjà (index de la catégorie). Si tu "
+        "utilises un skill mais dois le retravailler derrière, PROPOSE de "
+        "l'améliorer : modifie-le avec l'outil d'édition, ce qui déclenche "
+        "Accepter/Refuser pour Loïc ; refusé, rien ne change.\n"
         "Pour créer un skill : "
         "<catégorie>/<nom-en-minuscules-avec-tirets>/SKILL.md, dans une catégorie "
         "qui existe déjà (vérifie qu'aucune ne convient avant d'en proposer une "
