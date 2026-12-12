@@ -76,6 +76,7 @@ class FakeWindow:
     """The part of a Claude Code chat the relay reads: events, a condition, a cwd."""
 
     kind = "code"
+    proc = None  # no process: a manager's clean-up at exit has nothing to kill
 
     def __init__(self, cwd="/home/x/Ultron-app"):
         self.id = "w1"
@@ -87,10 +88,14 @@ class FakeWindow:
         self.cond = asyncio.Condition()
         self.busy = True
         self.interrupted = False
+        self.pending: dict = {}
 
     async def interrupt(self):
         self.interrupted = True
         self.busy = False
+
+    def forget_config(self):  # called when a manager clears its sessions
+        pass
 
     async def push(self, *events):
         async with self.cond:
@@ -222,7 +227,24 @@ def make(app=None, **cfg):
         TOKEN, client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     )
     config = pb.PhoneConfig(token=TOKEN, owner_id=OWNER, **cfg)
-    return pb.PhoneBridge(app, config, api, home=None), fake
+    bridge = pb.PhoneBridge(app, config, api, home=None)
+    # Never call a real `claude` for the recommended next step in tests.
+    bridge.recommender = Recommender()
+    bridge.suggestion_wait = 0.0
+    return bridge, fake
+
+
+class Recommender:
+    """Stands in for generate_recommendation: records calls, returns `text`."""
+
+    def __init__(self, text=None, windows=None):
+        self.text = text
+        self.windows = windows or {}
+        self.calls: list[dict] = []
+
+    async def __call__(self, **kw):
+        self.calls.append(kw)
+        return self.text, self.windows
 
 
 async def settle(bridge, fake, until, secs=10):
@@ -576,7 +598,8 @@ class TestOwnerTasks:
             await bridge.follow_window(window, str(home), "Chat 1")
             await settle(bridge, fake, lambda: len(fake.sent()) >= 1)
             assert fake.sent()[0].startswith(f"📂 {home.name} — done")
-            assert fake.sent()[0].endswith("ok")  # the fake claude's final answer
+            # the fake claude's final answer, then the next step
+            assert "— done\n\nok\n\nSuite recommandée" in fake.sent()[0]
             await window.send("second")
             await settle(bridge, fake, lambda: len(fake.sent()) >= 2)
             await bridge.stop_relays()
@@ -1161,3 +1184,509 @@ class TestVoice:
             return str(err.value)
 
         assert TOKEN not in asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+# The recommended next step joined to each relayed answer (#52)
+
+
+def suggestion(text):
+    return {"type": "prompt_suggestion", "suggestion": text}
+
+
+class Screen:
+    """The browser bridge: records the screen commands, answers like jarvisBridge."""
+
+    def __init__(self, ok=True, error=None):
+        self.calls: list[tuple[str, dict]] = []
+        self.ok = ok
+        self.error = error
+        self.clients = 1
+
+    async def call(self, name, args, timeout=None):
+        self.calls.append((name, args))
+        if not self.ok:
+            return {"ok": False, "result": None, "error": self.error}
+        return {
+            "ok": True,
+            "result": {
+                "sent": True,
+                "chat": args["chat"],
+                "session": "w1",
+                "title": "Chat 1",
+                "repo": "/home/x/Ultron-app",
+            },
+        }
+
+
+def buttons_of(params):
+    return (params.get("reply_markup") or {}).get("inline_keyboard")
+
+
+def offer_token(fake):
+    card = fake.last_card()
+    return buttons_of(card)[0][0]["callback_data"].split(":", 1)[1]
+
+
+async def followed_window(bridge, chat="k1"):
+    """A FakeWindow registered like a real chat and followed for the phone."""
+    win = FakeWindow()
+    win.busy = False
+    pb.manager_of(bridge.app).sessions[win.id] = win
+    bridge.app.state.phone_bridge = bridge
+    await win.push(USER)
+    await bridge.follow_window(win, "/home/x/Ultron-app", "Chat 1", chat=chat)
+    return win
+
+
+class TestRecommendedNextStep:
+    def test_claude_s_own_suggestion_ends_the_answer_with_buttons(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            await win.push(
+                said("done it"), suggestion("Lance les tests"), done("Fait.")
+            )
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            card = fake.last_card()
+            assert card["text"].startswith("📂 Ultron-app — done")
+            assert card["text"].endswith(
+                "➡️ Suite recommandée : Lance les tests\n"
+                "Répondez « oui » ou touchez le bouton pour la lancer."
+            )
+            labels = [b["text"] for b in buttons_of(card)[0]]
+            assert labels == ["Oui, fais-le", "Autre chose"]
+            assert bridge.recommender.calls == []  # no extra request
+            assert bridge.suggestions["w1"] == "Lance les tests"
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_suggestion_sent_just_after_the_result_is_awaited(self):
+        async def go():
+            bridge, fake = make()
+            bridge.suggestion_wait = 5.0
+            win = await followed_window(bridge)
+            await win.push(done("Fait."))
+            await asyncio.sleep(0.1)
+            assert fake.sent() == []  # waits for claude's suggestion
+            await win.push(suggestion("Ouvre la PR de cette branche"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert "Suite recommandée : Ouvre la PR" in fake.sent()[0]
+            assert bridge.recommender.calls == []
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_without_a_suggestion_the_phone_model_writes_one(self):
+        async def go():
+            bridge, fake = make(model="claude-sonnet-5-5")
+            bridge.recommender = Recommender(
+                '"Ajoute un test pour le cas vide"\nPuis relance pytest\nx\ny',
+                {"five_hour": {"utilization": 0.4}},
+            )
+            win = await followed_window(bridge)
+            await win.push(edit("/home/x/Ultron-app/a.py"), done("Corrigé."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            call = bridge.recommender.calls[0]
+            assert call["answer"] == "Corrigé." and call["files"] == ["a.py"]
+            assert call["model"] == "claude-sonnet-5-5" and call["name"] == "Ultron-app"
+            text = fake.last_card()["text"]
+            assert (
+                "Suite recommandée : Ajoute un test pour le cas vide\nPuis relance pytest\nx\n"
+                in text
+            )
+            assert "\ny\n" not in text  # three lines at most
+            assert bridge.usage["five_hour"] == 0.4  # counted against the caps
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_no_suggestion_at_all_says_so_without_buttons(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            await win.push(done("Fait."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert fake.sent()[0].endswith(
+                "Suite recommandée : aucune trouvée. Dites à Ultron quoi faire."
+            )
+            assert fake.last_card() is None
+            bridge.recommender.text = "RIEN"
+            await win.push(USER, done("Fini."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 2)
+            assert "rien de plus" in fake.sent()[1] and fake.last_card() is None
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_sensitive_suggestion_has_no_button(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            for i, text in enumerate(
+                [
+                    "Pousse la branche sur origin",
+                    "Supprime le dossier build",
+                    "Crée un nouveau repo pour l'API",
+                    "Envoie le mail au client",
+                ]
+            ):
+                await win.push(USER, suggestion(text), done("ok"))
+                await settle(bridge, fake, lambda: len(fake.sent()) == i + 1)
+                assert "action sensible" in fake.sent()[i]
+            assert fake.last_card() is None and bridge.offers == {}
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_errors_stops_and_approvals_say_what_blocks(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            await win.push(
+                {
+                    "type": "result",
+                    "subtype": "error_max_turns",
+                    "is_error": True,
+                    "result": "Too many turns",
+                },
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert "Pas de suite recommandée : la fenêtre a échoué" in fake.sent()[0]
+            await win.push(
+                USER,
+                {
+                    "type": "result",
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "result": None,
+                },
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 2)
+            assert "le tour a été interrompu" in fake.sent()[1]
+            win.pending = {"q1": {"tool_name": "Bash"}}
+            await win.push(USER, suggestion("Continue"), done("J'attends."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 3)
+            assert "attend votre approbation dans l'app (Bash)" in fake.sent()[2]
+            assert bridge.recommender.calls == [] and fake.last_card() is None
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_no_generation_when_the_subscription_is_nearly_used_up(self):
+        async def go():
+            bridge, fake = make()
+            bridge.usage["five_hour"] = 0.9
+            bridge.recommender = Recommender("Fais X")
+            win = await followed_window(bridge)
+            await win.push(done("Fait."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert bridge.recommender.calls == []
+            assert "Pas de suite recommandée. Remote tasks are paused" in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_answer_and_suggestion_stay_under_the_telegram_limit(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            for size in (3790, 9000, 100):
+                fake.calls.clear()
+                await win.push(USER, suggestion("Relis le diff"), done("x" * size))
+                await settle(bridge, fake, lambda: fake.last_card() is not None)
+                texts = fake.sent()
+                assert all(len(t) <= pb.MAX_REPLY_CHARS for t in texts)
+                assert (
+                    fake.last_card()["text"].endswith("pour la lancer.")
+                    and "Suite recommandée : Relis le diff" in fake.last_card()["text"]
+                )
+                sent = [p for m, p in fake.calls if m == "sendMessage"]
+                assert buttons_of(sent[-1]) and not any(
+                    buttons_of(p) for p in sent[:-1]
+                )
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_yes_button_sends_the_suggestion_to_the_same_window(self):
+        async def go():
+            bridge, fake = make()
+            screen = bridge.app.state.jarvis_bridge = Screen()
+            win = await followed_window(bridge, chat="k7")
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            token = offer_token(fake)
+            await bridge.handle_update(press(f"s:{token}"))
+            assert screen.calls == [
+                ("send_prompt", {"chat": "k7", "text": "Lance les tests"})
+            ]
+            assert (
+                "answerCallbackQuery",
+                {"callback_query_id": "cb1", "text": "Sent."},
+            ) in fake.calls
+            assert any(m == "editMessageReplyMarkup" for m, _ in fake.calls)
+            assert "▶️ Envoyé à Ultron-app : Lance les tests" in fake.sent()[-1]
+            assert len(bridge.sent_at) == 1  # counted like a message of the owner
+            assert bridge.offers == {} and bridge.last_offer is None
+            # pressed again: nothing runs twice
+            await bridge.handle_update(press(f"s:{token}"))
+            assert len(screen.calls) == 1
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_plain_oui_does_the_same(self):
+        async def go():
+            bridge, fake = make()
+            screen = bridge.app.state.jarvis_bridge = Screen()
+            win = await followed_window(bridge)
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            await bridge.handle_update(msg("Oui, fais-le !"))
+            assert screen.calls == [
+                ("send_prompt", {"chat": "k1", "text": "Lance les tests"})
+            ]
+            # the window's next message is followed as a phone turn (time limit)
+            assert bridge.turns["w1"].chat == "k1"
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_oui_after_something_else_goes_to_ultron(self, monkeypatch):
+        async def go():
+            bridge, fake = make()
+            screen = bridge.app.state.jarvis_bridge = Screen()
+            tasks = []
+
+            async def task(text):
+                tasks.append(text)
+
+            monkeypatch.setattr(bridge, "_task", task)
+            win = await followed_window(bridge)
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            await bridge.handle_update(msg("plutôt regarde le README"))
+            await bridge.handle_update(msg("oui"))
+            assert tasks == ["plutôt regarde le README", "oui"]
+            assert screen.calls == []
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_other_button_drops_the_offer(self):
+        async def go():
+            bridge, fake = make()
+            screen = bridge.app.state.jarvis_bridge = Screen()
+            win = await followed_window(bridge)
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            token = offer_token(fake)
+            await bridge.handle_update(press(f"o:{token}"))
+            assert "Dites ce que vous voulez" in fake.sent()[-1]
+            assert bridge.offers == {} and screen.calls == []
+            await bridge.handle_update(press(f"s:{token}"))
+            assert screen.calls == [] and "plus d'actualité" in fake.sent()[-1]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_yes_button_obeys_the_same_rules(self):
+        now = [1000.0]
+
+        async def go():
+            bridge, fake = make(max_per_hour=5)
+            bridge.clock = lambda: now[0]
+            screen = bridge.app.state.jarvis_bridge = Screen()
+            win = await followed_window(bridge)
+
+            async def offer():
+                fake.calls.clear()
+                await win.push(USER, suggestion("Lance les tests"), done("Fait."))
+                await settle(bridge, fake, lambda: fake.last_card() is not None)
+                return offer_token(fake)
+
+            # subscription nearly used up
+            bridge.usage["seven_day"] = 0.99
+            await bridge.handle_update(press(f"s:{await offer()}"))
+            assert screen.calls == [] and "weekly window" in fake.sent()[-1]
+            bridge.usage["seven_day"] = 0.1
+            # too old
+            token = await offer()
+            now[0] += pb.OFFER_SECONDS + 1
+            await bridge.handle_update(press(f"s:{token}"))
+            assert screen.calls == [] and "plus d'actualité" in fake.sent()[-1]
+            # a new message to the window makes the offer stale
+            token = await offer()
+            await win.push(USER)
+            await settle(bridge, fake, lambda: token not in bridge.offers)
+            await bridge.handle_update(press(f"s:{token}"))
+            assert screen.calls == []
+            # the screen refuses (busy, approval waiting...): its reason is shown
+            screen.ok, screen.error = False, "Chat 1 is still working."
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: bridge.last_offer is not None)
+            await bridge.handle_update(press(f"s:{bridge.last_offer}"))
+            assert "Pas envoyé : Chat 1 is still working." in fake.sent()[-1]
+            # closed window
+            screen.ok = True
+            token = await offer()
+            win.closed = True
+            await bridge.handle_update(press(f"s:{token}"))
+            assert len(screen.calls) == 1 and "est fermée" in fake.sent()[-1]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_no_screen_is_explained(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            await bridge.handle_update(msg("oui"))
+            assert "No Ultron screen is open" in fake.sent()[-1]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_window_without_a_known_chat_gets_no_button(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge, chat="")
+            await win.push(suggestion("Lance les tests"), done("Fait."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert "demandez-la à Ultron" in fake.sent()[0]
+            assert fake.last_card() is None
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_secrets_in_a_suggestion_are_hidden(self):
+        async def go():
+            bridge, fake = make()
+            win = await followed_window(bridge)
+            await win.push(suggestion(f"Utilise le jeton {TOKEN}"), done("Fait."))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert TOKEN not in fake.sent()[0] and "[REDACTED" in fake.sent()[0]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+
+class TestSuggestionHelpers:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Supprime le fichier",
+            "delete the old branch",
+            "git push la branche",
+            "Merge la PR",
+            "Crée un repo pour ça",
+            "create a new repository",
+            "Envoie un e-mail à Paul",
+            "send a message to the team",
+            "git reset --hard origin/main",
+            "rm -rf build",
+            "Déploie en prod",
+            "Pousse la branche",
+            "Fusionne la PR",
+        ],
+    )
+    def test_sensitive(self, text):
+        assert pb.is_sensitive(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Lance les tests",
+            "Ajoute un test pour le cas vide",
+            "Relis le diff",
+            "Ouvre la PR via Gandalf",
+        ],
+    )
+    def test_ordinary(self, text):
+        assert not pb.is_sensitive(text)
+
+    def test_tidy(self):
+        assert pb.tidy_suggestion("  « Lance les tests »  ") == "Lance les tests"
+        assert pb.tidy_suggestion("a\n\nb\nc\nd") == "a\nb\nc"
+        long = pb.tidy_suggestion("x" * 1000)
+        assert len(long) == pb.MAX_SUGGESTION_CHARS and long.endswith("…")
+
+    def test_compose_keeps_the_tail_whole(self):
+        assert pb.compose("body", "tail") == ["body\n\ntail"]
+        parts = pb.compose("x" * (pb.MAX_REPLY_CHARS - 3), "tail")
+        assert parts == ["x" * (pb.MAX_REPLY_CHARS - 3), "tail"]
+
+
+RECOMMEND_FAKE = r"""#!{python}
+import json, sys
+prompt = sys.stdin.read()
+open({log!r}, "w").write(json.dumps({{"argv": sys.argv, "prompt": prompt}}))
+def out(d): print(json.dumps(d), flush=True)
+out({{"type": "rate_limit_event", "rate_limit_info": {{"unifiedWindows": {{
+    "five_hour": {{"utilization": 0.3}}}}}}}})
+out({{"type": "result", "subtype": "success", "is_error": False,
+     "result": "Lance pytest sur tests/server"}})
+"""
+
+
+class TestGenerateRecommendation:
+    @posix_only
+    def test_uses_the_official_program_without_tools(self, tmp_path, monkeypatch):
+        log = tmp_path / "call.json"
+        path = tmp_path / "fake-claude"
+        path.write_text(RECOMMEND_FAKE.format(python=sys.executable, log=str(log)))
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setenv("OPENJARVIS_CLAUDE_BIN", str(path))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        os.system(f"git -C {repo} init -q -b feat/x && touch {repo}/new.py")
+
+        text, windows = asyncio.run(
+            pb.generate_recommendation(
+                name="repo",
+                answer="J'ai corrigé le bug.",
+                cwd=str(repo),
+                files=["a.py"],
+                model="claude-sonnet-5-5",
+            )
+        )
+        assert text == "Lance pytest sur tests/server"
+        assert windows == {"five_hour": {"utilization": 0.3}}
+        call = json.loads(log.read_text())
+        argv = call["argv"]
+        assert argv[argv.index("--tools") + 1] == ""
+        assert "--no-session-persistence" in argv
+        assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+        assert "J'ai corrigé le bug." not in " ".join(argv)  # only through stdin
+        prompt = call["prompt"]
+        assert "J'ai corrigé le bug." in prompt and "a.py" in prompt
+        assert "Branche : feat/x" in prompt and "new.py" in prompt
+
+    def test_missing_program_gives_nothing(self, monkeypatch):
+        monkeypatch.setattr(pb, "find_claude", lambda: None)
+        assert asyncio.run(
+            pb.generate_recommendation(
+                name="r", answer="a", cwd="/tmp", files=[], model="m"
+            )
+        ) == (None, {})

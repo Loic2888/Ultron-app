@@ -610,8 +610,8 @@ class TestToolEndpoint:
         class Phone:
             session = None
 
-            async def follow_window(self, window, repo, title=""):
-                followed.append((window.id, repo, title))
+            async def follow_window(self, window, repo, title="", chat=""):
+                followed.append((window.id, repo, title, chat))
 
         class Screen:
             async def call(self, name, args, timeout=None):
@@ -637,7 +637,7 @@ class TestToolEndpoint:
         # the phone's Ultron: its windows are followed
         phone.session = a.app.state.claude_manager.sessions[sid]
         out = a.tool(secret, "new_claude_tab", {"prompt": "go"}).json()
-        assert followed == [(win, str(home / "w"), "Chat 1")]
+        assert followed == [(win, str(home / "w"), "Chat 1", "k1")]
         assert "phone" in out["result"]["relay"]
         # a window opened without a message has nothing to follow yet
         followed.clear()

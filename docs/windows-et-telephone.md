@@ -113,6 +113,20 @@ fenêtre attend une approbation (à donner pour l'instant sur le PC). Les répon
 sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : il continue
 même si sa session s'arrête.
 
+**Suite recommandée** : chaque réponse relayée se termine par « ➡️ Suite recommandée : … ».
+Elle vient de la suggestion de `claude` lui-même (`prompt_suggestion`, attendue 8 s après la
+fin du tour) ; à défaut (toujours au 1er message), le modèle du téléphone en écrit une d'une à
+trois lignes à partir de la réponse, des fichiers modifiés et de l'état du repo (branche,
+`git status`) : une petite requête `claude` sur l'abonnement, sans outil, jamais lancée
+au-delà de 85 % (5 h) / 95 % (7 j). Le bouton **« Oui, fais-le »** (ou répondre « oui »
+juste après) envoie la suggestion à **la même fenêtre**, par le même chemin que l'outil
+`send_prompt` d'Ultron (mêmes vérifications de l'écran, mêmes plafonds) ; « Autre chose »
+l'écarte. Pas de bouton quand la suggestion parle de supprimer, pousser, fusionner, créer un
+repo, envoyer un mail ou déployer : demande-la à Ultron, elle passera par ton approbation. Pas
+de recommandation quand la fenêtre a échoué, a été interrompue ou attend une approbation : la
+ligne dit ce qui bloque. Une suggestion expire après 30 min ou dès qu'un autre message part
+vers la fenêtre.
+
 Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
 `OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`,
 `OPENULTRON_PHONE_WINDOW_SECONDS` (durée maximale d'un tour d'une fenêtre lancée depuis le

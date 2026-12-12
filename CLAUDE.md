@@ -257,7 +257,13 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    session Ultron du robot, pas pour le panneau de l'app ; une réponse par tour, nom du repo,
    fichiers modifiés, une ligne si la fenêtre attend une approbation ou travaille depuis 2 min ;
    secrets masqués avant l'envoi, même plafond horaire que tes messages (avis unique puis silence),
-   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ; approbations par boutons ; plafonds : 40 messages/h, 2000
+   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ;
+   **chaque réponse relayée finit par une « Suite recommandée »** (`PhoneBridge.next_step` :
+   `prompt_suggestion` de `claude` attendu 8 s, sinon `generate_recommendation`, une requête
+   `claude -p` sans outil sur l'abonnement, jamais au-delà de 85 %/95 %) ; bouton « Oui, fais-le »
+   ou « oui » tapé → `jarvis_routes.screen_call("send_prompt")`, même chemin que l'outil d'Ultron ;
+   pas de bouton pour une suggestion sensible (supprimer, pousser, repo, mail…), pas de
+   recommandation si la fenêtre échoue, est interrompue ou attend une approbation ; approbations par boutons ; plafonds : 40 messages/h, 2000
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**
