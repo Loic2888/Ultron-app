@@ -82,6 +82,7 @@ function describeChat(chat: ChatState | undefined, maxChars: number) {
   const m = chat.model;
   return {
     opened: true,
+    session: chat.sessionId,
     status: chat.status,
     busy: m.busy,
     waiting_for_owner_approval: m.approvals.map((a) => ({
@@ -118,6 +119,7 @@ export async function executeCommand(
                 chat: t.chat,
                 title: t.title,
                 busy: chats[t.chat as string]?.model.busy ?? false,
+                session: chats[t.chat as string]?.sessionId ?? null,
               })),
             open_files: (s?.tabs ?? []).filter((t) => t.kind === 'editor').map((t) => t.path),
             terminals: s?.terms.length ?? 0,

@@ -659,7 +659,11 @@ class TestOwnerTasks:
             await win.push(USER)
             await bridge.follow_window(win, "/r/app")
             await settle(bridge, fake, lambda: win.interrupted)
-            await settle(bridge, fake, lambda: any("Stopped" in t for t in fake.sent()))
+            await settle(
+                bridge,
+                fake,
+                lambda: any("stopped: it ran longer" in t for t in fake.sent()),
+            )
             await bridge.stop_relays()
             await bridge.api.close()
 
@@ -676,7 +680,7 @@ class TestOwnerTasks:
             await win.push(USER)  # typed in the app: nobody called follow_window
             await asyncio.sleep(0.4)
             assert win.interrupted is False
-            assert not any("Stopped" in t for t in fake.sent())
+            assert not any("stopped: it ran longer" in t for t in fake.sent())
             await bridge.stop_relays()
             await bridge.api.close()
 
@@ -1118,7 +1122,7 @@ class TestVoice:
             monkeypatch.setattr(bridge, "transcribe", lambda a, s: "/new")
             called = []
 
-            async def task(text):
+            async def task(text, context=""):
                 called.append(text)
 
             monkeypatch.setattr(bridge, "_task", task)
@@ -1470,13 +1474,14 @@ class TestRecommendedNextStep:
             screen = bridge.app.state.jarvis_bridge = Screen()
             tasks = []
 
-            async def task(text):
+            async def task(text, context=""):
                 tasks.append(text)
 
             monkeypatch.setattr(bridge, "_task", task)
             win = await followed_window(bridge)
             await win.push(suggestion("Lance les tests"), done("Fait."))
             await settle(bridge, fake, lambda: fake.last_card() is not None)
+            bridge.repos.active = None  # no active repo (#53): messages go to Ultron
             await bridge.handle_update(msg("plutôt regarde le README"))
             await bridge.handle_update(msg("oui"))
             assert tasks == ["plutôt regarde le README", "oui"]

@@ -24,6 +24,16 @@ def _isolate_journal(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_phone_repos(tmp_path, monkeypatch):
+    """The phone's active repo (#53) must never be written to the real home."""
+    from openjarvis.server import phone_repos
+
+    monkeypatch.setattr(
+        phone_repos, "repos_file", lambda: tmp_path / "phone_repos.json"
+    )
+
+
+@pytest.fixture(autouse=True)
 def _isolate_traces_db(tmp_path, monkeypatch):
     """Point ``config.traces.db_path`` at a temp file for every server test.
 

@@ -52,7 +52,7 @@ import httpx
 from fastapi import APIRouter, Request
 
 from openjarvis.security.credential_stripper import CredentialStripper
-from openjarvis.server import integrations, jarvis_policy, journal
+from openjarvis.server import integrations, jarvis_policy, journal, phone_repos
 from openjarvis.server.claude_routes import (
     EDIT_TOOLS,
     STDOUT_LINE_LIMIT,
@@ -117,6 +117,13 @@ HELP = (
     "send it instructions...). Creating or deleting anything asks you first, "
     "with buttons.\n\n"
     "You can also send a voice message: it is turned into text on the PC.\n\n"
+    "Say « passe sur X » (or /repo X) to follow the Claude Code window of repo X: "
+    "your next messages go to that window, and other repos only send one line "
+    "when they finish. Start a message with « Ultron, » to talk to Ultron "
+    "instead.\n\n"
+    "/repos   followed repos and their state\n"
+    "/repo X  switch to repo X\n"
+    "/ici     the active repo\n"
     "/status  usage and state\n"
     "/stop    interrupt the current task\n"
     "/new     start a fresh conversation\n"
@@ -498,6 +505,9 @@ class PhoneBridge:
         self.last_offer: Optional[str] = None  # token a plain "oui" accepts
         self.finishing: set[asyncio.Task] = set()  # answers waiting for their next step
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
+        # The repo the owner talks to (#53), kept in a local file across restarts.
+        self.repos = phone_repos.RepoRegistry(phone_repos.repos_file())
+        self.repo_choices: dict[str, str] = {}  # button token -> repo path
         self.rejected = 0
         self.stt: Any = None  # local speech-to-text, loaded on the first voice message
 
@@ -650,6 +660,15 @@ class PhoneBridge:
                 await self.session.interrupt()
                 return await self.say("Stopping…")
             return await self.say("Nothing is running.")
+        if command == "/repos":
+            return await self.say(await self._repos_text())
+        if command == "/ici":
+            return await self.say(self._here_text())
+        if command == "/repo":
+            name = text.split(None, 1)[1].strip() if len(text.split()) > 1 else ""
+            if not name:
+                return await self.say("Which repo? Example: /repo Ultron-app")
+            return await self.switch_repo(name)
         if command == "/new":
             await self._drop_session()
             return await self.say("Fresh conversation. What now?")
@@ -663,7 +682,16 @@ class PhoneBridge:
         if offer and _plain(text) in YES_WORDS:
             await self._accept_offer(offer)
             return
-        await self._task(text)
+        name = phone_repos.parse_switch(text)
+        if name:
+            return await self.switch_repo(name)
+        active = self.repos.active_entry()
+        if active is not None and not phone_repos.to_ultron(text):
+            return await self._send_to_active(active, text)
+        context = ""
+        if active is not None:  # Ultron is told which repo the owner follows
+            context = f"[Active repo on the phone: {active.name} ({active.path})]\n"
+        await self._task(text, context)
 
     def _status(self) -> str:
         def pct(v: Optional[float]) -> str:
@@ -714,7 +742,7 @@ class PhoneBridge:
             return f"Hourly limit reached ({cap} messages). Try later."
         return self._usage_stop()
 
-    async def _task(self, text: str) -> None:
+    async def _task(self, text: str, context: str = "") -> None:
         refusal = self._refusal(text)
         if refusal:
             return await self.say(refusal)
@@ -726,7 +754,7 @@ class PhoneBridge:
         if session.busy:
             return await self.say("Still working. Send /stop to interrupt.")
         try:
-            await session.send(text)
+            await session.send(context + text)
         except Exception as exc:  # noqa: BLE001 - tell the owner, whatever it is
             detail = getattr(exc, "detail", None) or str(exc) or type(exc).__name__
             return await self.say(f"Could not start: {detail}")
@@ -798,18 +826,30 @@ class PhoneBridge:
     # ---- the Claude Code windows started from the phone ---------------------------
 
     async def follow_window(
-        self, window, repo: str, title: str = "", chat: str = ""
+        self, window, repo: str, title: str = "", chat: str = "", sent: bool = True
     ) -> None:
         """Send the owner every answer of *window* (a Claude Code chat), from now on.
 
         Called when Ultron opens a window or sends it a prompt. One relay per window,
-        independent of Ultron's own turn: it goes on if Ultron's session is stopped."""
+        independent of Ultron's own turn: it goes on if Ultron's session is stopped.
+        ``sent=False`` (switching repos, #53): no message was just sent, follow
+        from now on without replaying the last turn."""
         cursor = window.next_seq
         sent_seq = None
-        for event in reversed(window.events):  # the message just sent
+        for event in reversed(window.events if sent else []):  # the message just sent
             if event.get("type") == "jarvis" and event.get("kind") == "user_message":
                 cursor = sent_seq = event["seq"]
                 break
+        path = str(repo or window.cwd)
+        self.repos.note(
+            path,
+            chat=chat,
+            window=window.id,
+            title=title,
+            state="working" if sent_seq is not None else None,
+        )
+        if sent_seq is not None:  # a message just went from the phone: that repo
+            self.repos.activate(path)  # is the one the owner talks to now
         task = self.watchers.get(window.id)
         if task is not None and not task.done():
             if chat:
@@ -842,7 +882,7 @@ class PhoneBridge:
                     pass
                 name = Path(window.cwd).name
                 await self._say_safe(
-                    f"Stopped: {name} ran longer than "
+                    f"📂 {name} — stopped: it ran longer than "
                     f"{round(self.cfg.window_timeout / 60)} minutes."
                 )
         except asyncio.CancelledError:
@@ -925,15 +965,18 @@ class PhoneBridge:
                 turn.seq = event["seq"]
                 turn.suggestion = ""
                 turn.suggested = asyncio.Event()
+                self.suggestions.pop(window.id, None)
                 self._drop_offers(window.id)  # the window has moved on
+                self.repos.set_state(self._repo_path(window), "working")
                 for task in (turn.slow, turn.limit):
                     if task:
                         task.cancel()
-                turn.slow = asyncio.create_task(self._still_working(name))
+                turn.slow = asyncio.create_task(self._still_working(name, window))
                 turn.limit = None
                 if turn.seq in turn.remote:
                     turn.limit = asyncio.create_task(self._window_limit(window, turn))
             elif what == "approval":
+                self.repos.set_state(self._repo_path(window), "waiting")
                 tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
                 await self._say_safe(
                     f"📂 {name} waits for your approval in the app ({tool}). "
@@ -989,10 +1032,12 @@ class PhoneBridge:
         except (ValueError, OSError):
             return Path(path).name
 
-    async def _still_working(self, name: str) -> None:
+    async def _still_working(self, name: str, window) -> None:
         try:
             await asyncio.sleep(WINDOW_SLOW_SECONDS)
-            await self._say_safe(f"⏳ {name} is still working…")
+            # Other repos only say when they are done.
+            if self.repos.is_active(self._repo_path(window)):
+                await self._say_safe(f"📂 {name} — ⏳ still working…")
         except asyncio.CancelledError:
             pass
 
@@ -1015,6 +1060,18 @@ class PhoneBridge:
             answer = answer or str(event.get("subtype") or "unknown error")
         else:
             head, answer = "done", answer or "(no text)"
+        self.repos.set_state(self._repo_path(window), head)
+        if not self.repos.is_active(self._repo_path(window)):
+            # Not the repo the owner talks to: one line, the answer stays in the
+            # app (and comes back with « passe sur X »).
+            what = {"done": "a terminé", "stopped": "s'est arrêté"}.get(
+                head, "a échoué"
+            )
+            journal.log("phone", f"Relais Telegram : {name} {what} (repo non actif)")
+            await self._say_safe(
+                f"📂 {name} {what} — dites « passe sur {name} » pour voir."
+            )
+            return
         if len(answer) > MAX_RELAY_CHARS:
             answer = (
                 answer[:MAX_RELAY_CHARS].rstrip()
@@ -1032,18 +1089,29 @@ class PhoneBridge:
             tail, offer = await self.next_step(
                 window, name, head, answer, files, turn, seq
             )
+        journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
+        await self._send_with_offer(
+            body, tail, offer, lambda: turn.seq == seq, relay=True
+        )
+
+    async def _send_with_offer(
+        self, body: str, tail: str, offer: Optional[Offer], still=None, relay=False
+    ) -> None:
+        """Send *body* + *tail*, with "Yes" buttons when there is an *offer*."""
         buttons = None
+        token = secrets.token_hex(4)
         if offer is not None:
-            token = secrets.token_hex(4)
             buttons = [
                 [
                     {"text": "Oui, fais-le", "callback_data": f"s:{token}"},
                     {"text": "Autre chose", "callback_data": f"o:{token}"},
                 ]
             ]
-        journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
-        sent = await self._say_safe(body, buttons, tail)
-        if offer is not None and sent is not None and turn.seq == seq:
+        if relay:
+            sent = await self._say_safe(body, buttons, tail)
+        else:
+            sent = await self.say(body, buttons, tail)
+        if offer is not None and sent is not None and (still is None or still()):
             offer.message_id = (sent or {}).get("message_id")
             self._drop_offers(offer.window)
             self.offers[token] = offer
@@ -1199,6 +1267,276 @@ class PhoneBridge:
             except TelegramError:
                 pass
 
+    # ---- the active repo (#53) -------------------------------------------------
+
+    def _repo_path(self, window) -> str:
+        return self.repos.path_of(window.id, str(window.cwd))
+
+    async def switch_repo(self, name: str) -> None:
+        """« passe sur X » / ``/repo X``: find X, then follow its window."""
+        if self._recent() >= self.cfg.max_per_hour:
+            cap = self.cfg.max_per_hour
+            return await self.say(f"Hourly limit reached ({cap} messages). Try later.")
+        name = name.strip()[: phone_repos.MAX_NAME_CHARS]
+        found = await self._repo_candidates(name)
+        if not found:
+            return await self.say(
+                f"Aucun repo « {name} » dans votre dossier personnel. "
+                "/repos liste ceux déjà suivis."
+            )
+        exact = [r for r in found if r["name"].lower() == name.lower()]
+        found = exact or found
+        if len(found) > 1:
+            self.repo_choices.clear()
+            rows = []
+            for repo in found[:8]:
+                token = secrets.token_hex(4)
+                self.repo_choices[token] = repo["path"]
+                label = f"{repo['name']} — {self._short(repo['path'])}"
+                rows.append([{"text": label[:60], "callback_data": f"r:{token}"}])
+            more = " (les 8 premiers ; précisez le nom)" if len(found) > 8 else ""
+            return await self.say(
+                f"Plusieurs repos correspondent à « {name} »{more}. Lequel ?", rows
+            )
+        await self._activate_repo(found[0]["path"])
+
+    def _short(self, path: str) -> str:
+        try:
+            return "~/" + str(Path(path).relative_to(self.home))
+        except ValueError:
+            return path
+
+    def _inside_home(self, path: str) -> Optional[str]:
+        from openjarvis.server.workspace_routes import resolve_inside_home
+
+        try:
+            return str(resolve_inside_home(path, self.home))
+        except ValueError:
+            return None
+
+    async def _repo_candidates(self, name: str) -> list[dict[str, str]]:
+        """Repos whose folder name contains *name*: followed, open in the app,
+        or found under the home folder. Only paths inside the home folder."""
+        from openjarvis.server.jarvis_routes import NoScreen, find_repos, screen_call
+
+        needle = name.lower()
+        seen: dict[str, dict[str, str]] = {}
+
+        def add(path: str, repo_name: str) -> None:
+            inside = self._inside_home(path)
+            if inside and inside not in seen and needle in repo_name.lower():
+                seen[inside] = {"path": inside, "name": repo_name}
+
+        for entry in self.repos.entries.values():
+            add(entry.path, entry.name)
+        try:
+            listed = await screen_call(self.app, "list_workspace", {}, timeout=10.0)
+        except NoScreen:
+            listed = {}
+        for repo in ((listed or {}).get("result") or {}).get("repos") or []:
+            if isinstance(repo, dict) and repo.get("path"):
+                add(str(repo["path"]), str(repo.get("name") or ""))
+        for repo in await asyncio.to_thread(find_repos, name, self.home):
+            add(repo["path"], repo["name"])
+        return list(seen.values())
+
+    async def _activate_repo(self, path: str) -> None:
+        """Open *path* in the app, take (or open) its window, send its state."""
+        from openjarvis.server.jarvis_routes import NoScreen, screen_call
+
+        name = Path(path).name
+        inside = self._inside_home(path)
+        if inside is None:
+            self.repos.entries.pop(phone_repos.RepoRegistry.key(path), None)
+            self.repos.save()
+            return await self.say(f"Le repo {name} n'existe plus ({path}).")
+        path = inside
+        try:
+            opened = await screen_call(self.app, "open_repo", {"path": path})
+            if not opened.get("ok"):
+                return await self.say(
+                    f"Impossible d'ouvrir {name} : {opened.get('error') or 'refusé'}"
+                )
+            path = str((opened.get("result") or {}).get("path") or path)
+            chat, title = await self._pick_chat(path)
+            if not chat:
+                tab = await screen_call(self.app, "new_claude_tab", {"repo": path})
+                if not tab.get("ok"):
+                    return await self.say(
+                        f"Impossible d'ouvrir une fenêtre sur {name} : "
+                        f"{tab.get('error') or 'refusé'}"
+                    )
+                chat = str((tab.get("result") or {}).get("chat") or "")
+                title = str((tab.get("result") or {}).get("title") or "")
+            state = await screen_call(
+                self.app, "read_chat", {"chat": chat, "max_chars": 3000}
+            )
+        except NoScreen as exc:
+            return await self.say(
+                f"Impossible de passer sur {name} : l'app n'est pas ouverte sur le "
+                f"PC ({exc}). Ouvrez-la dans le navigateur, puis redemandez."
+            )
+        self.sent_at.append(self.clock())  # counted like a message of the owner
+        info = state.get("result") if state.get("ok") else {}
+        info = info if isinstance(info, dict) else {}
+        entry = self.repos.note(path, chat=chat, title=title)
+        self.repos.activate(path)
+        journal.log("phone", f"Téléphone : repo actif {name}", repo=path)
+        window = manager_of(self.app).sessions.get(str(info.get("session") or ""))
+        if window is not None and (window.kind != "code" or window.closed):
+            window = None
+        if window is not None:
+            await self.follow_window(window, path, title, chat=chat, sent=False)
+        await self._send_repo_state(entry, info, window, state.get("error"))
+
+    async def _pick_chat(self, path: str) -> tuple[str, str]:
+        """The chat to follow in *path*: the one followed before, else the last one."""
+        from openjarvis.server.jarvis_routes import screen_call
+
+        listed = await screen_call(self.app, "list_workspace", {})
+        key = phone_repos.RepoRegistry.key(path)
+        known = self.repos.get(path)
+        for repo in ((listed or {}).get("result") or {}).get("repos") or []:
+            if not isinstance(repo, dict):
+                continue
+            if phone_repos.RepoRegistry.key(str(repo.get("path") or "")) != key:
+                continue
+            chats = [c for c in repo.get("claude_chats") or [] if c.get("chat")]
+            for c in chats:
+                if known is not None and c["chat"] == known.chat:
+                    return str(c["chat"]), str(c.get("title") or "")
+            if chats:
+                return str(chats[-1]["chat"]), str(chats[-1].get("title") or "")
+        return "", ""
+
+    async def _send_repo_state(
+        self, entry, info: dict, window, error: Optional[str]
+    ) -> None:
+        """What the window of the active repo did last, and what comes next."""
+        name = entry.name
+        lines = [f"📂 {name} — repo actif"]
+        approvals = info.get("waiting_for_owner_approval") or []
+        busy = bool(info.get("busy"))
+        if error or info.get("error"):
+            lines.append(f"⚠️ {error or info.get('error')}")
+        if approvals:
+            first = approvals[0] if isinstance(approvals[0], dict) else {}
+            what = str(first.get("what") or "").strip()
+            lines.append(
+                f"⛔ Attend votre approbation dans l'app : {first.get('tool') or '?'}"
+                + (f" — {what}" if what else "")
+            )
+            entry.state = "waiting"
+        elif busy:
+            lines.append("⏳ En cours : sa réponse arrivera ici.")
+            entry.state = "working"
+        answer = str(info.get("last_answer") or "").strip()
+        if len(answer) > MAX_RELAY_CHARS:
+            answer = answer[-MAX_RELAY_CHARS:]
+        shown = scrub(answer, (self.cfg.token,)) if answer else ""
+        body = (
+            "\n".join(lines)
+            + "\n\n"
+            + (f"Dernière réponse :\n{shown}" if shown else "(pas encore de réponse)")
+        )
+        tail, offer = "", None
+        if window is not None and answer and not busy and not approvals:
+            turn = self.turns.get(window.id) or _Turn(chat=entry.chat)
+            probe = _Turn(chat=entry.chat or turn.chat, seq=turn.seq)
+            probe.suggestion = self.suggestions.get(window.id, "")
+            probe.suggested.set()  # nothing more to wait for: the turn is over
+            tail, offer = await self.next_step(
+                window, name, "done", answer, [], probe, probe.seq
+            )
+        self.repos.save()
+        await self._send_with_offer(body, tail, offer)
+
+    async def _send_to_active(self, entry, text: str) -> None:
+        """A plain message while a repo is active: straight to its window."""
+        from openjarvis.server.jarvis_routes import (
+            NoScreen,
+            follow_on_phone,
+            screen_call,
+        )
+
+        refusal = self._refusal(text)
+        if refusal:
+            return await self.say(refusal)
+        name = entry.name
+        try:
+            outcome = None
+            if entry.chat:
+                outcome = await screen_call(
+                    self.app, "send_prompt", {"chat": entry.chat, "text": text}
+                )
+                if not outcome.get("ok") and "No Claude Code chat" in str(
+                    outcome.get("error") or ""
+                ):
+                    outcome = None  # the tab was closed: open a new one
+            if outcome is None:
+                opened = await screen_call(self.app, "open_repo", {"path": entry.path})
+                if not opened.get("ok"):
+                    return await self.say(
+                        f"📂 {name} — pas envoyé : {opened.get('error') or 'refusé'}"
+                    )
+                outcome = await screen_call(
+                    self.app, "new_claude_tab", {"repo": entry.path, "prompt": text}
+                )
+        except NoScreen as exc:
+            return await self.say(
+                f"📂 {name} — pas envoyé : l'app n'est pas ouverte sur le PC ({exc})."
+            )
+        if not outcome.get("ok"):
+            return await self.say(
+                f"📂 {name} — pas envoyé : {outcome.get('error') or 'refusé'}"
+            )
+        self.sent_at.append(self.clock())
+        journal.log("phone", f"Téléphone : consigne envoyée à {name}", repo=entry.path)
+        await follow_on_phone(self.app, outcome)
+        await self.say(f"📂 {name} — ▶️ envoyé à la fenêtre.")
+
+    async def _repos_text(self) -> str:
+        """``/repos``: the followed repos and their state (no AI)."""
+        from openjarvis.server.jarvis_routes import NoScreen, screen_call
+
+        rows: dict[str, str] = {}
+        for entry in sorted(self.repos.entries.values(), key=lambda e: e.name.lower()):
+            mark = "▶️ " if entry.path == self.repos.active else "• "
+            label = phone_repos.STATE_LABELS.get(entry.state, entry.state)
+            rows[entry.path] = f"{mark}{entry.name} — {label}"
+        try:
+            listed = await screen_call(self.app, "list_workspace", {}, timeout=5.0)
+        except NoScreen:
+            listed = {}
+        for repo in ((listed or {}).get("result") or {}).get("repos") or []:
+            if not isinstance(repo, dict) or not repo.get("path"):
+                continue
+            key = phone_repos.RepoRegistry.key(str(repo["path"]))
+            if key not in rows:
+                busy = any(c.get("busy") for c in repo.get("claude_chats") or [])
+                state = "en cours" if busy else "ouvert dans l'app"
+                rows[key] = f"• {repo.get('name') or Path(key).name} — {state}"
+        if not rows:
+            return "Aucun repo suivi. Dites « passe sur X » ou /repo X."
+        return "Repos :\n" + "\n".join(rows.values()) + "\n\n/repo X pour changer."
+
+    def _here_text(self) -> str:
+        entry = self.repos.active_entry()
+        if entry is None:
+            return "Aucun repo actif. Dites « passe sur X » ou /repo X."
+        label = phone_repos.STATE_LABELS.get(entry.state, entry.state)
+        return f"Repo actif : {entry.name} ({label})\n{self._short(entry.path)}"
+
+    async def _on_repo_button(self, cb: dict, token: str) -> None:
+        path = self.repo_choices.pop(token, None)
+        if path is None:
+            return await self.api.answer_callback(
+                cb.get("id", ""), "This choice is no longer open."
+            )
+        self.repo_choices.clear()
+        await self.api.answer_callback(cb.get("id", ""), "OK.")
+        await self._activate_repo(path)
+
     # ---- what Ultron says ---------------------------------------------------------
 
     async def _pump(self, session) -> None:
@@ -1309,6 +1647,8 @@ class PhoneBridge:
         verb, _, token = data.partition(":")
         if verb in ("s", "o"):
             return await self._on_offer_button(cb, verb, token)
+        if verb == "r":
+            return await self._on_repo_button(cb, token)
         card = self.cards.get(token)
         if verb not in ("y", "n") or card is None:
             return await self.api.answer_callback(
