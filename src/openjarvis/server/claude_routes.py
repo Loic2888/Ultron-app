@@ -149,6 +149,13 @@ def pr_gate_settings() -> dict[str, Any]:
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
                 entry("browser_gate.py", "mcp__playwright__.*"),
+                # A skill that exists is never changed without Accept / Refuse, in any
+                # permission mode (`claude` would let some modes edit it alone).
+                entry(
+                    "skills_gate.py",
+                    "Write|Edit|MultiEdit|NotebookEdit",
+                    args=(str(memory_skills.skills_root()),),
+                ),
             ],
             "PostToolUse": [entry(limits)],
             "SubagentStart": [entry(limits), entry("general_rules.py", args=rules)],
