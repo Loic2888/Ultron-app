@@ -10,6 +10,7 @@ import logging
 import os
 import stat
 import sys
+import time
 
 import httpx
 import pytest
@@ -244,6 +245,7 @@ def make(app=None, **cfg):
     # Never call a real `claude` for the recommended next step in tests.
     bridge.recommender = Recommender()
     bridge.suggestion_wait = 0.0
+    bridge.load_usage = lambda: None  # never read the real ~/.openjarvis journal
     return bridge, fake
 
 
@@ -2078,6 +2080,29 @@ class TestRelayMode:
             await end(bridge)
 
         asyncio.run(go())
+
+    def test_the_app_saved_usage_also_pauses_the_robot(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo ultron-app"))
+            saved = {
+                "seen_at": time.time() - 30,
+                "windows": {"seven_day": {"utilization": 0.97}},
+            }
+            bridge.load_usage = lambda: saved
+            await bridge.handle_update(msg("first"))
+            assert "paused" in fake.sent()[-1] and screen.named("new_claude_tab") == []
+            saved["seen_at"] = time.time() - pb.USAGE_STALE_SECONDS - 5  # too old
+            await bridge.handle_update(msg("first"))
+            assert len(screen.named("new_claude_tab")) == 1
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_phone_apostrophe_is_understood(self):
+        parse = pb.phone_repos.parse_switch
+        assert parse("passe sur l\u2019app") == "app"
+        assert parse("va sur l'app") == "app"
 
     def test_names_that_start_like_an_article_are_kept(self):
         parse = pb.phone_repos.parse_switch

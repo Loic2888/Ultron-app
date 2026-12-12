@@ -101,7 +101,7 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 | Quelqu'un d'autre écrit au robot | Seuls l'expéditeur **et** la conversation privée portant ton identifiant sont traités ; tout le reste est ignoré **sans réponse**. |
 | Ordre ancien exécuté plus tard | À chaque démarrage, les messages reçus pendant que le serveur était éteint sont **jetés**. |
 | Abus ou boucle | 40 messages par heure, 2000 caractères par message, une tâche qui dépasse 15 minutes est interrompue. |
-| Abonnement vidé à distance | Les nouvelles tâches sont refusées quand la fenêtre de 5 h dépasse 85 % ou la semaine 95 %. |
+| Abonnement vidé à distance | Les nouvelles tâches sont refusées quand la fenêtre de 5 h dépasse 85 % ou la semaine 95 %. Le chiffre vient du robot lui-même (Ultron, suite recommandée, `rate_limit_event` des fenêtres suivies) **et** de celui que l'app a enregistré (`usage.json` : toutes ses fenêtres et sa sonde) ; un chiffre de plus de 10 minutes est ignoré (le prochain évènement le rafraîchit, sinon un chiffre élevé vu une fois bloquerait tout). |
 | Fuite du jeton | Retiré de l'environnement des terminaux et de `claude` ; jamais écrit dans les journaux ; en cas de doute, `/revoke` auprès de @BotFather. |
 | Vol du téléphone | La suppression ne fait que déplacer à la corbeille (récupérable) ; `/revoke` coupe l'accès. |
 

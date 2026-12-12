@@ -533,6 +533,7 @@ class PhoneBridge:
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
         self.usage_seen: dict[str, float] = {}  # when each figure was read
+        self.load_usage = journal.load_usage  # replaceable in tests
         self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
         self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
         self.relay_at: deque[float] = deque()  # when each relay message was sent
@@ -970,11 +971,24 @@ class PhoneBridge:
             self._set_usage(key, (windows.get(key) or {}).get("utilization"))
 
     def _usage_now(self, key: str) -> Optional[float]:
-        """The last figure, unless it is too old to refuse work on its own."""
-        seen = self.usage_seen.get(key)
-        if seen is not None and self.clock() - seen > USAGE_STALE_SECONDS:
-            return None
-        return self.usage[key]
+        """The freshest figure we trust to refuse work: this robot's own, or the
+        one the app saved (``usage.json``: every window of the app and its probe).
+
+        A figure older than USAGE_STALE_SECONDS is ignored."""
+        found: list[tuple[float, float]] = []  # (age in seconds, figure)
+        seen, own = self.usage_seen.get(key), self.usage[key]
+        if own is not None:
+            found.append((0.0 if seen is None else self.clock() - seen, own))
+        try:
+            saved = self.load_usage() or {}
+            value = ((saved.get("windows") or {}).get(key) or {}).get("utilization")
+            stamp = saved.get("seen_at")
+            if isinstance(value, (int, float)) and isinstance(stamp, (int, float)):
+                found.append((time.time() - stamp, float(value)))
+        except Exception:  # noqa: BLE001 - a bad file must not stop the robot
+            pass
+        fresh = [item for item in found if item[0] <= USAGE_STALE_SECONDS]
+        return min(fresh)[1] if fresh else None
 
     def _usage_stop(self) -> Optional[str]:
         """Why remote work is paused by the subscription windows, else None."""
