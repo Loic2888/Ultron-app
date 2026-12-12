@@ -15,7 +15,6 @@ import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
-import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { runPresence } from './lib/presence';
 
 /** Lets the server know this window is open (a desktop-icon server stops when the last one closes). */
@@ -163,7 +162,6 @@ export default function App() {
 
   return (
     <>
-      <UpdateChecker />
       <AppPresence />
       <Pages />
       <JarvisBridge />
