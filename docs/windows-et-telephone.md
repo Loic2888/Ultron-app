@@ -109,7 +109,9 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 tel quel dans la fenêtre Claude Code du **repo actif** ; sa réponse revient sur Telegram. Pas de
 modèle intermédiaire, donc pas de quota dépensé pour « transmettre ». Commandes :
 
-- `/repo <nom>` ou « passe sur X » / « va sur X » / « travaille sur X » : change de repo (la phrase
+- `/repo <nom> "consigne"` : change de repo **et** envoie la consigne à sa fenêtre en un seul message
+  (guillemets autour du nom s'il contient des espaces : `/repo 'app jalon' corrige le build`).
+- `/repo <nom>` seul ou « passe sur X » / « va sur X » / « travaille sur X » : change de repo (la phrase
   n'est prise pour un changement de repo que si X est **exactement** le nom d'un repo ; sinon c'est une
   consigne normale). Plusieurs correspondances : des boutons. Au retour sur un repo, sa dernière réponse
   et sa suite recommandée sont renvoyées. Un autre repo qui termine envoie **une seule ligne**.

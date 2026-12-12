@@ -253,7 +253,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
    Jarvis **seulement sur demande** (`/ultron <texte>`, modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) :
    **par défaut le robot est un relais sans IA** — un message (texte ou vocal) part tout droit dans la fenêtre Claude Code du
-   repo actif (`_dispatch` / `_to_window`), le repo se change par `/repo <nom>` ou « passe sur X » reconnu par motif
+   repo actif (`_dispatch` / `_to_window`), le repo se change par `/repo <nom> [consigne]` (la consigne part tout de suite dans sa fenêtre) ou « passe sur X » reconnu par motif
    quand X est exactement un nom de repo (`phone_repos.py`), l'état du repo actif est gardé dans
    `~/.openjarvis/phone_state.json` ; un repo qui n'est pas actif et qui termine n'envoie qu'une ligne ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
    sont renvoyées toutes seules sur Telegram** (`follow_window` / `_relay` dans `phone_bridge.py`,
