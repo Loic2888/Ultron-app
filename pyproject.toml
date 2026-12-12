@@ -211,10 +211,10 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/open-jarvis/OpenJarvis"
-Documentation = "https://open-jarvis.github.io/OpenJarvis/"
-Repository = "https://github.com/open-jarvis/OpenJarvis"
-Issues = "https://github.com/open-jarvis/OpenJarvis/issues"
+Homepage = "https://github.com/Loic2888/Ultron-app"
+Documentation = "https://github.com/Loic2888/Ultron-app/tree/main/docs"
+Repository = "https://github.com/Loic2888/Ultron-app"
+Issues = "https://github.com/Loic2888/Ultron-app/issues"
 
 [project.scripts]
 jarvis = "openjarvis.cli:main"
@@ -248,11 +248,6 @@ fallback_version = "0.0.0+unknown"
 openjarvis-rust = { path = "rust/crates/openjarvis-python" }
 
 [tool.hatch.build.targets.sdist]
-# Tauri release bundles carry these executables; Python source distributions
-# must not duplicate platform binaries on every PyPI release.
-exclude = [
-    "/desktop/src-tauri/binaries",
-]
 # The publishing workflow builds this UI before packaging. Keep its generated
 # files even though the directory is intentionally ignored by Git.
 artifacts = ["/src/openjarvis/server/static/**"]

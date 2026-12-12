@@ -106,7 +106,7 @@ def test_claude_runner_wheel_maps_only_runtime_files() -> None:
     assert f"/{source}" in wheel["exclude"]
 
 
-def test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel(tmp_path) -> None:
+def test_sdist_rebuilds_runtime_wheel(tmp_path) -> None:
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is required for archive-content validation")
@@ -142,15 +142,6 @@ def test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel(tmp_path) -> No
         else:
             shutil.copy2(source, destination)
 
-    binary_dirs = ("desktop/src-tauri/binaries",)
-    for relative in binary_dirs:
-        directory = project / relative
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "bundled-native-executable").write_bytes(b"native binary")
-    # Keep buildable desktop source; only prebuilt executables are excluded.
-    desktop_source = "desktop/src-tauri/src/overlay.html"
-    (project / desktop_source).parent.mkdir(parents=True, exist_ok=True)
-    (project / desktop_source).write_text("// desktop source\n")
     generated_assets = {
         "src/openjarvis/server/static/index.html": (
             '<script src="assets/app.js"></script>'
@@ -175,12 +166,6 @@ def test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel(tmp_path) -> No
     )
     with tarfile.open(next(dist.glob("*.tar.gz"))) as archive:
         source_files = {member.name.split("/", 1)[1] for member in archive.getmembers()}
-    assert not any(
-        name.startswith(f"{directory}/")
-        for name in source_files
-        for directory in binary_dirs
-    )
-    assert desktop_source in source_files
     assert set(runtime_sources) <= source_files
     assert set(generated_assets) <= source_files
     with zipfile.ZipFile(next(dist.glob("*.whl"))) as archive:
