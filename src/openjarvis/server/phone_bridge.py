@@ -157,9 +157,13 @@ _MORE_SECRETS = [
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "slack_token"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), "google_key"),
     (re.compile(r"\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}"), "jwt"),
+    # user:password@host in a URL (git remotes, database URLs...)
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), None),
     (
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            # to the END line, or to the end of the text when it was cut short
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+            r"(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*\Z)",
             re.DOTALL,
         ),
         "private_key",
@@ -178,7 +182,10 @@ def scrub(text: str, known: tuple[str, ...] = ()) -> str:
             text = text.replace(value, "[REDACTED]")
     text = CredentialStripper().strip(text)
     for pattern, label in _MORE_SECRETS:
-        text = pattern.sub(f"[REDACTED:{label}]", text)
+        if label is None:  # URL credentials: keep the scheme and the host
+            text = pattern.sub(r"\1[REDACTED]@", text)
+        else:
+            text = pattern.sub(f"[REDACTED:{label}]", text)
     return _ASSIGNED_SECRET.sub(r"\1\2[REDACTED]", text)
 
 
@@ -1289,12 +1296,15 @@ class PhoneBridge:
             answer = answer or str(event.get("subtype") or "unknown error")
         else:
             head, answer = "done", answer or "(no text)"
+        # Hide secrets first: cutting first could leave half of a private key that no
+        # pattern recognises any more.
+        answer = scrub(answer, (self.cfg.token,))
         if len(answer) > MAX_RELAY_CHARS:
             answer = (
                 answer[:MAX_RELAY_CHARS].rstrip()
                 + "\n… (shortened, the rest is in the app)"
             )
-        body = f"📂 {name} — {head}\n\n{scrub(answer, (self.cfg.token,))}"
+        body = f"📂 {name} — {head}\n\n{answer}"
         if files:
             shown = ", ".join(files[:8])
             more = f" (+{len(files) - 8})" if len(files) > 8 else ""

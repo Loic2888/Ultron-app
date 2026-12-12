@@ -750,6 +750,43 @@ class TestOwnerTasks:
 
         asyncio.run(go())
 
+    def test_a_cut_private_key_and_url_credentials_are_hidden(self):
+        key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAAB3NzaC1yc2E"
+        out = pb.scrub(f"Here: {key}")  # no END line: the text was cut
+        assert "b3BlbnNz" not in out and "[REDACTED:private_key]" in out
+        text = "git clone https://alice:S3cr3tPass@github.com/org/repo.git and ssh://bob:pw@host/x"
+        out = pb.scrub(text)
+        assert "S3cr3tPass" not in out and ":pw@" not in out
+        assert "https://[REDACTED]@github.com/org/repo.git" in out
+        for plain in (
+            "see https://github.com/org/repo and git@github.com:org/repo.git",
+            "mailto:me@example.com and http://localhost:8010/v1",
+        ):
+            assert pb.scrub(plain) == plain
+
+    def test_a_key_cut_by_the_length_limit_is_never_sent(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            # the key starts just before the limit, so its END line would be cut off
+            lead = "x" * (pb.MAX_RELAY_CHARS - 60)
+            key = (
+                "-----BEGIN PRIVATE KEY-----\n"
+                + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 4
+                + "\n-----END PRIVATE KEY-----"
+            )
+            await win.push(done(lead + "\n" + key + "\nmore text"))
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 1)
+            sent = "\n".join(fake.sent())
+            assert "MIIEvQIB" not in sent and "BEGIN PRIVATE KEY" not in sent
+            assert "[REDACTED:private_key]" in sent
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
     def test_scrub_leaves_ordinary_text_alone(self):
         text = "Fixed the token handling in auth.py; see the password policy docs."
         assert pb.scrub(text) == text
