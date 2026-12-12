@@ -10,6 +10,7 @@ import {
   closeTab,
   renameEditorsUnder,
   closeTerminal,
+  setTerminalShell,
   ensureTerminal,
   fromPersisted,
   initialState,
@@ -62,6 +63,8 @@ interface WorkspaceStore extends WorkspaceState {
   ensureTerminal: (repo: string) => void;
   selectTerminal: (repo: string, id: number) => void;
   closeTerminal: (repo: string, id: number) => void;
+  /** Remembers the server shell of a terminal tab (kept across a page reload). */
+  setTerminalShell: (repo: string, id: number, shell: string) => void;
 
   loadBuffer: (path: string, refresh?: boolean) => Promise<void>;
   setContent: (path: string, content: string) => void;
@@ -114,6 +117,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     ensureTerminal: (repo) => apply((m) => ensureTerminal(m, repo)),
     selectTerminal: (repo, id) => apply((m) => selectTerminal(m, repo, id)),
     closeTerminal: (repo, id) => apply((m) => closeTerminal(m, repo, id)),
+    setTerminalShell: (repo, id, shell) => apply((m) => setTerminalShell(m, repo, id, shell)),
 
     loadBuffer: async (path, refresh = false) => {
       const current = get().buffers[path];

@@ -13,7 +13,23 @@ type Status = 'connecting' | 'ready' | 'closed' | 'failed';
  * One shell in the browser: xterm.js on the front, a PTY on the server.
  * Stays mounted while hidden so the shell keeps running when you switch tabs.
  */
-export function TerminalView({ active, cwd }: { active: boolean; cwd?: string }) {
+export function TerminalView({
+  active,
+  cwd,
+  shell,
+  onShell,
+}: {
+  active: boolean;
+  cwd?: string;
+  /** The server shell this tab was attached to before a page reload, if it is still there. */
+  shell?: string;
+  /** Called with the id of the shell this tab is now attached to (to remember it). */
+  onShell?: (id: string) => void;
+}) {
+  // Read once, when the tab first mounts: later ids are the ones this view opened itself.
+  const restoreRef = useRef<string | undefined>(shell);
+  const onShellRef = useRef(onShell);
+  onShellRef.current = onShell;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -124,6 +140,7 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
     const abort = new AbortController();
     let cancelled = false;
     let shellId: string | null = null;
+    let restoredId: string | null = null; // the shell found again after a reload
     const term = termRef.current;
 
     const fail = (reason: string) => {
@@ -158,26 +175,48 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
       setMessage('');
       term?.reset();
 
+      // After a page reload the tab remembers its shell: re-attach to it (the server
+      // replays what it kept of the output) instead of starting a new one.
+      // (Kept until used up, and never reused by "Reconnect": React's development mode
+      // runs this effect twice and the second run must find the same shell.)
+      let reattached = false;
+      if (attempt === 0 && restoreRef.current) {
+        shellId = restoreRef.current;
+        restoredId = restoreRef.current;
+        reattached = true;
+      }
+
       // Starting the shell is one quick request; if the server never answers
       // (stuck proxy, old server), say so instead of "Connecting…" forever.
-      const startTimer = window.setTimeout(() => abort.abort(), 45000);
-      try {
-        shellId = await openShell(cwd, term?.cols ?? 80, term?.rows ?? 24, abort.signal);
-      } catch (e) {
+      const start = async (): Promise<string | null> => {
+        const startTimer = window.setTimeout(() => abort.abort(), 45000);
+        let opened: string;
+        try {
+          opened = await openShell(cwd, term?.cols ?? 80, term?.rows ?? 24, abort.signal);
+        } catch (e) {
+          window.clearTimeout(startTimer);
+          if (cancelled) return null;
+          fail(
+            abort.signal.aborted
+              ? 'The terminal did not answer within 45 seconds. Press Reconnect; if it keeps happening, restart jarvis gui.'
+              : explain(e),
+          );
+          return null;
+        }
         window.clearTimeout(startTimer);
-        if (cancelled) return;
-        return fail(
-          abort.signal.aborted
-            ? 'The terminal did not answer within 45 seconds. Press Reconnect; if it keeps happening, restart jarvis gui.'
-            : explain(e),
-        );
+        shellId = opened;
+        if (cancelled) {
+          void closeShell(opened);
+          return null;
+        }
+        onShellRef.current?.(opened);
+        return opened;
+      };
+      if (!reattached) {
+        const first = await start();
+        if (!first) return;
       }
-      window.clearTimeout(startTimer);
-      if (cancelled) {
-        void closeShell(shellId);
-        return;
-      }
-      const id = shellId;
+      let id = shellId as unknown as string;
       inputRef.current = (d) => {
         if (statusRef.current !== 'ready') return;
         pending += d;
@@ -224,6 +263,18 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
         } catch (e) {
           if (cancelled) return;
           if (e instanceof WorkspaceError && e.status === 404) {
+            if (reattached) {
+              // The server forgot this shell (restart, or left alone for too long): start a new one.
+              reattached = false;
+              restoredId = null;
+              restoreRef.current = undefined;
+              term?.write('\r\n\x1b[2m[the previous shell is gone: new shell]\x1b[0m\r\n');
+              const fresh = await start();
+              if (!fresh) return;
+              id = fresh;
+              after = -1;
+              continue;
+            }
             return fail('This terminal no longer exists on the server.');
           }
           failures += 1;
@@ -239,7 +290,9 @@ export function TerminalView({ active, cwd }: { active: boolean; cwd?: string })
       abort.abort();
       inputRef.current = null;
       resizeRef.current = null;
-      if (shellId) void closeShell(shellId);
+      // A shell found again after a reload is not closed here (a development double-run
+      // would kill it); closing its tab closes it (see Workbench).
+      if (shellId && shellId !== restoredId) void closeShell(shellId);
     };
   }, [attempt, cwd]);
 

@@ -14,7 +14,12 @@ export interface Tab {
   path?: string;
   /** Stable key linking a Claude tab to its conversation (Claude tabs only). */
   chat?: string;
+  /** Id of the shell on the server (terminal tabs only): lets a reloaded page re-attach to it. */
+  shell?: string;
 }
+
+/** A shell id as the server makes it (uuid4 hex): anything else is not trusted. */
+export const isShellId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
 
 export interface RepoRef {
   path: string;
@@ -195,6 +200,16 @@ export function ensureTerminal(s: WorkspaceState, repo: string): WorkspaceState 
   return addTerminal(s, repo);
 }
 
+/** Remembers which server shell a terminal tab is attached to (so a reload can find it again). */
+export function setTerminalShell(s: WorkspaceState, repo: string, id: number, shell: string): WorkspaceState {
+  if (!isShellId(shell)) return s;
+  return withSession(s, repo, (x) =>
+    x.terms.some((t) => t.id === id && t.shell !== shell)
+      ? { ...x, terms: x.terms.map((t) => (t.id === id ? { ...t, shell } : t)) }
+      : x,
+  );
+}
+
 export function selectTerminal(s: WorkspaceState, repo: string, id: number): WorkspaceState {
   return withSession(s, repo, (x) => (x.terms.some((t) => t.id === id) ? { ...x, activeTerm: id } : x));
 }
@@ -256,14 +271,22 @@ export function openEditorPaths(s: WorkspaceState): string[] {
 
 // ---- persistence ----------------------------------------------------------
 
-/** What survives a page reload: repos and open files (terminals cannot). */
+/** What survives a page reload: repos, open files, chats and the terminals that have a shell. */
 export function toPersisted(s: WorkspaceState): unknown {
-  const sessions: Record<string, { tabs: Tab[]; activeTab: number | null }> = {};
+  const sessions: Record<
+    string,
+    { tabs: Tab[]; activeTab: number | null; terms: Tab[]; activeTerm: number | null }
+  > = {};
   for (const [repo, x] of Object.entries(s.sessions)) {
     const tabs = x.tabs.filter((t) => t.kind === 'editor' || (t.kind === 'claude' && t.chat));
+    const terms = x.terms
+      .filter((t) => isShellId(t.shell))
+      .map((t): Tab => ({ id: t.id, kind: 'terminal', title: t.title, shell: t.shell }));
     sessions[repo] = {
       tabs,
       activeTab: tabs.some((t) => t.id === x.activeTab) ? x.activeTab : (tabs[tabs.length - 1]?.id ?? null),
+      terms,
+      activeTerm: terms.some((t) => t.id === x.activeTerm) ? x.activeTerm : (terms[terms.length - 1]?.id ?? null),
     };
   }
   return { version: 1, repos: s.repos, activeRepo: s.activeRepo, sessions };
@@ -320,10 +343,41 @@ export function fromPersisted(raw: unknown): WorkspaceState {
         maxId = Math.max(maxId, t.id);
       }
     }
+    const terms: Tab[] = [];
+    for (const t of Array.isArray(saved.terms) ? saved.terms : []) {
+      if (
+        isRecord(t) &&
+        typeof t.id === 'number' &&
+        Number.isInteger(t.id) &&
+        t.id > 0 &&
+        isShellId(t.shell) &&
+        typeof t.title === 'string' &&
+        !tabs.some((x) => x.id === t.id) &&
+        !terms.some((x) => x.id === t.id || x.shell === t.shell)
+      ) {
+        terms.push({ id: t.id, kind: 'terminal', title: t.title.slice(0, 40), shell: t.shell });
+        maxId = Math.max(maxId, t.id);
+      }
+    }
+    const activeTerm = terms.some((t) => t.id === saved.activeTerm)
+      ? (saved.activeTerm as number)
+      : (terms[terms.length - 1]?.id ?? null);
     const activeTab = tabs.some((t) => t.id === saved.activeTab)
       ? (saved.activeTab as number)
       : (tabs[tabs.length - 1]?.id ?? null);
-    state = { ...state, sessions: { ...state.sessions, [repo.path]: { ...emptySession(), tabs, activeTab, claudeCounter: claudeCount } } };
+    state = { ...state, sessions: { ...state.sessions, [repo.path]: {
+          ...emptySession(),
+          tabs,
+          activeTab,
+          terms,
+          activeTerm,
+          claudeCounter: claudeCount,
+          termCounter: terms.length,
+          // With terminals back, do not open one more by itself.
+          termsStarted: terms.length > 0,
+        },
+      },
+    };
   }
   const active =
     typeof raw.activeRepo === 'string' && state.repos.some((r) => r.path === raw.activeRepo)

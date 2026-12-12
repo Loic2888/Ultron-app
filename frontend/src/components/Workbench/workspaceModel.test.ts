@@ -19,6 +19,7 @@ import {
   removeRepo,
   selectRepo,
   selectTab,
+  setTerminalShell,
   toPersisted,
 } from './workspaceModel';
 
@@ -142,8 +143,78 @@ describe('terminals are per repo', () => {
   });
 });
 
+const SHELL_1 = 'a'.repeat(32);
+const SHELL_2 = '0123456789abcdef'.repeat(2);
+
+describe('terminals survive a reload', () => {
+  const withShells = () => {
+    let s = addTerminal(addTerminal(two(), A.path), A.path);
+    const [t1, t2] = s.sessions[A.path].terms;
+    s = setTerminalShell(s, A.path, t1.id, SHELL_1);
+    s = setTerminalShell(s, A.path, t2.id, SHELL_2);
+    return s;
+  };
+
+  it('remembers the shell of each terminal tab and gives it back', () => {
+    const s = withShells();
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    const terms = back.sessions[A.path].terms;
+    expect(terms.map((t) => [t.title, t.shell])).toEqual([
+      ['Terminal 1', SHELL_1],
+      ['Terminal 2', SHELL_2],
+    ]);
+    expect(back.sessions[A.path].activeTerm).toBe(s.sessions[A.path].activeTerm);
+    // not opened again by itself, numbered after the restored ones, ids never reused
+    expect(back.sessions[A.path].termsStarted).toBe(true);
+    const next = addTerminal(back, A.path);
+    const all = next.sessions[A.path].terms;
+    expect(all.map((t) => t.title)).toEqual(['Terminal 1', 'Terminal 2', 'Terminal 3']);
+    expect(new Set(all.map((t) => t.id)).size).toBe(3);
+  });
+
+  it('a terminal that never got a shell is not remembered', () => {
+    const s = addTerminal(two(), A.path);
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(back.sessions[A.path].terms).toEqual([]);
+    expect(back.sessions[A.path].termsStarted).toBe(false);
+  });
+
+  it('only a real shell id is kept', () => {
+    const s = addTerminal(two(), A.path);
+    const id = s.sessions[A.path].terms[0].id;
+    expect(setTerminalShell(s, A.path, id, 'not-a-shell')).toBe(s);
+    expect(setTerminalShell(s, A.path, 999, SHELL_1)).toEqual(s);
+    const raw = {
+      version: 1,
+      repos: [A],
+      activeRepo: A.path,
+      sessions: {
+        [A.path]: {
+          tabs: [],
+          terms: [
+            { id: 1, kind: 'terminal', title: 'T', shell: '../../etc' },
+            { id: 2, kind: 'terminal', title: 'T', shell: SHELL_1 },
+            { id: 3, kind: 'terminal', title: 'dup', shell: SHELL_1 },
+            { id: 2, kind: 'terminal', title: 'same id', shell: SHELL_2 },
+          ],
+        },
+      },
+    };
+    expect(fromPersisted(raw).sessions[A.path].terms.map((t) => t.shell)).toEqual([SHELL_1]);
+  });
+
+  it('a closed tab is forgotten, and an old save without terminals still loads', () => {
+    let s = withShells();
+    s = closeTerminal(s, A.path, s.sessions[A.path].terms[0].id);
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(back.sessions[A.path].terms.map((t) => t.shell)).toEqual([SHELL_2]);
+    const old = { version: 1, repos: [A], activeRepo: A.path, sessions: { [A.path]: { tabs: [] } } };
+    expect(fromPersisted(old).sessions[A.path].terms).toEqual([]);
+  });
+});
+
 describe('persistence', () => {
-  it('keeps repos, open files and Claude chats, drops terminals', () => {
+  it('keeps repos, open files and Claude chats, and drops terminals without a shell', () => {
     let s = openFile(two(), A.path, '/home/u/a/x.ts');
     s = addClaudeTab(s, A.path, 'chat-1');
     s = ensureTerminal(s, A.path);
