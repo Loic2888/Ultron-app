@@ -222,8 +222,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    rattachés à leur conversation au rechargement ; reprise après redémarrage du
    serveur depuis `~/.claude/projects/<dossier>/<id>.jsonl`. Les compteurs
    5 h / 7 j sont alimentés par `rate_limit_event` (`utilization` est une
-   **fraction** : 0,03 = 3 %). Limites : pas de diff visuel des modifications,
-   pas de pièces jointes, pas de choix du modèle dans l'interface, sous-agents
+   **fraction** : 0,03 = 3 %). **Diff visuel** (#42, `FileChanges.tsx`, `DiffView.tsx`, `diffModel.ts`) : pour `Edit` / `MultiEdit` / `Write`, la carte d'outil (au dépliage) et la carte Accepter/Refuser montrent un diff Monaco (éditeur de diff en ligne, chargé à la demande, embarqué) avec +/− lignes ; pour un `Write` en attente d'approbation, la page lit le fichier tel qu'il est sur le disque pour un vrai avant/après (fichier absent = nouveau fichier). Vérifié dans Chromium avec un vrai `claude` (carte d'approbation et carte d'outil). Limites : textes coupés à 200 000 caractères, 6 modifications affichées par carte, `NotebookEdit` sans diff, pièces jointes de fichiers texte pas encore faites (les images collées avec Ctrl+V existent), pas de choix du modèle dans l'interface, sous-agents
    masqués, le bouton Stop interrompt le tour (la conversation continue).
 5. ✅ Chat « Jarvis » pilote — fait, à valider par Loïc. Le médaillon ouvre un
    tiroir à droite (`JarvisPanel.tsx`) : une session `claude` de type `jarvis`

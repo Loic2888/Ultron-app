@@ -8,6 +8,7 @@ import { jarvisAsk, shortToolName, toolSummary, type Block, type Item } from './
 import { useClaude } from './claudeStore';
 import { rememberFor, withRemembered } from './customRules';
 import ComposerBar from './ComposerBar';
+import FileChanges from './FileChanges';
 
 const pretty = (v: unknown): string => {
   try {
@@ -334,12 +335,19 @@ function BlockView({ block }: { block: Block }) {
       </details>
     );
   }
+  return <ToolBlockView block={block} />;
+}
+
+function ToolBlockView({ block }: { block: Extract<Block, { kind: 'tool' }> }) {
   const summary = toolSummary(block.name, block.input);
   const running = !block.result;
+  // The diff (Monaco) is only built once the card is opened.
+  const [opened, setOpened] = useState(false);
   return (
     <details
       className="metal-well rounded-md text-xs"
       style={{ borderColor: block.result?.isError ? 'var(--color-error)' : undefined }}
+      onToggle={(e) => setOpened((e.currentTarget as HTMLDetailsElement).open)}
     >
       <summary className="flex cursor-pointer select-none items-center gap-2 px-2.5 py-1.5">
         <TerminalSquare size={13} style={{ color: 'var(--color-accent)' }} />
@@ -358,6 +366,7 @@ function BlockView({ block }: { block: Block }) {
         )}
       </summary>
       <div className="flex flex-col gap-2 px-2.5 pb-2">
+        {opened && !running && <FileChanges name={block.name} input={block.input} />}
         <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>
           {pretty(block.input)}
         </pre>
@@ -433,6 +442,9 @@ function ApprovalCard({
           {summary}
         </pre>
       )}
+      <div className="mb-2 max-h-[360px] overflow-y-auto">
+        <FileChanges name={approval.tool_name ?? ''} input={approval.input} current />
+      </div>
       <div className="flex gap-2">
         <button type="button" className="metal-btn" disabled={busy} onClick={() => answer(true)}>
           <Check size={13} /> Accept
