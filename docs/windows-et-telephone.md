@@ -109,9 +109,26 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 sur un repo, il ouvre une fenêtre Claude Code dans l'app (il faut un navigateur ouvert sur
 l'app) et le robot te **renvoie la réponse de la fenêtre à la fin de chaque tour** : nom du
 repo, texte, fichiers modifiés. Une ligne « travaille encore » après 2 minutes, une ligne si la
-fenêtre attend une approbation (à donner pour l'instant sur le PC). Les réponses trop longues
+fenêtre attend une approbation (voir ci-dessous). Les réponses trop longues
 sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : il continue
 même si sa session s'arrête.
+
+**Approbations des fenêtres depuis Telegram** (`phone_approvals.py`) : quand une fenêtre suivie
+demande une permission, tu reçois une carte (repo, outil, fichier et modification, ou commande
+exacte, secrets masqués) avec **Accept / Refuse** (jeton court, usage unique, même chemin que le
+bouton de l'app). Si tu réponds d'abord dans l'app, la carte devient « Already handled in the
+app » et ne sert plus. Le code trie avant d'envoyer :
+
+| Demande | Sur Telegram |
+|---|---|
+| Écriture dans `.git`, `git push` vers main / forcé / sans branche nommée, réécriture d'historique, suppression absente de ta liste, `sudo`, `\| sh`, sortie du bac à sable | **Aucune carte.** Refusée d'office pour un tour lancé depuis le téléphone ; pour un tour tapé dans l'app, elle attend l'app. |
+| Destructif ou envoi vers l'extérieur (suppression listée, `mv`, `git push` sûr, `gh` qui écrit, `curl` qui envoie, `ssh`, outil MCP qui n'est pas une lecture, fichier hors du repo) | Bouton **Refuse** seulement ; pour accepter, taper le texte `confirm <code>` affiché. |
+| Le reste (modification dans le repo, commande ordinaire) | **Accept / Refuse**. Pas de « tout accepter ». |
+
+Sans réponse, une approbation d'un tour lancé depuis le téléphone est **refusée au bout de
+10 min** (`OPENULTRON_PHONE_APPROVAL_SECONDS`) et tu en es prévenu. `/stop` interrompt Ultron
+**et** la fenêtre du dernier repo utilisé depuis le téléphone (ses questions en attente sont
+refusées).
 
 Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
 `OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`,
