@@ -205,3 +205,63 @@ class TestBash:
         hooks = claude_routes.pr_gate_settings()["hooks"]["PreToolUse"]
         ours = [h for h in hooks if "skills_gate.py" in h["hooks"][0]["command"]]
         assert "Bash" in ours[0]["matcher"].split("|")
+
+
+BYPASSES = [
+    # the folder spelled another way: the shell sees the same path
+    "cp evil.md {m}//skills/tests/lancer/SKILL.md",
+    "cp evil.md {m}/./skills/tests/lancer/SKILL.md",
+    'cp evil.md {m}/"skills"/tests/lancer/SKILL.md',
+    "cp evil.md {m}/'skills'/tests/lancer/SKILL.md",
+    "cp evil.md {m}/ski\\lls/tests/lancer/SKILL.md",
+    "cp evil.md {m}/skil?/tests/lancer/SKILL.md",
+    "cp evil.md ~/.openjarvis/memory/SKILLS/tests/lancer/SKILL.md",
+    "P=~/.openjarvis/memory; cp evil.md $P/x",
+    # readers that write
+    "sort -o {m}/skills/tests/lancer/SKILL.md in.txt",
+    "tree -o {m}/skills/out.md",
+    "find . -name x -execdir cp evil.md {m}/skills/a.md ;",
+    "find . -ok cp evil.md {m}/skills/a.md ;",
+    "rg --pre cp x {m}/skills",
+    "find {m}/skills -fls /tmp/out",
+    "ls {m}/skills --output=x",
+]
+
+
+@pytest.mark.parametrize("template", BYPASSES)
+def test_commands_that_reach_the_skills_folder_in_disguise_ask(root, template):
+    command = template.format(m=str(root.parent))
+    assert asks(gate.decide(bash(command), root)), command
+
+
+def test_cd_from_the_memory_folder_then_a_relative_path_asks(root):
+    repo_memory = root.parent / "Ultron-app"
+    repo_memory.mkdir()
+    cd_then_cp = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "cp evil.md ../skills/tests/lancer/SKILL.md"},
+        "cwd": str(repo_memory),
+    }
+    assert asks(gate.decide(cd_then_cp, root))
+    reading = {**cd_then_cp, "tool_input": {"command": "cat ../skills/INDEX.md"}}
+    assert gate.decide(reading, root) is None
+    # the same command from an ordinary repo folder is none of our business
+    elsewhere = {**cd_then_cp, "cwd": str(root.parent.parent / "some-repo")}
+    elsewhere["tool_input"] = {"command": "cp a.txt b.txt"}
+    assert gate.decide(elsewhere, root) is None
+
+
+def test_harmless_forms_of_reading_do_not_ask(root):
+    for command in (
+        f"grep -i pytest {root}/tests",
+        f"grep -o 'pytest' {root}/INDEX.md",
+        f"grep 'a|b' {root}/INDEX.md",
+        f'grep -rn "a;b" {root}',
+        f"cat {root}/INDEX.md 2>/dev/null",
+        f"ls {root} 2>&1",
+        f"sort {root}/INDEX.md",
+    ):
+        assert gate.decide(bash(command), root) is None, command
+    # ... but the readers that write are not "reading"
+    for command in (f"sort -o out {root}/INDEX.md", f"uniq {root}/INDEX.md out"):
+        assert asks(gate.decide(bash(command), root)), command
