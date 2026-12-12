@@ -10,12 +10,17 @@ in every mode: for a file-writing tool aimed at the skills folder, it answers "a
   category that exists, as ``<category>/<skill>/<file>.md``;
 * keeping the ``INDEX.md`` lists up to date (the root one, or a category's).
 
-``Bash`` is covered too: a command that names the skills folder asks, unless it is one
-plain read-only command (``cat``, ``ls``, ``grep``...). ``cp``, ``mv``, ``sed -i``,
+``Bash`` is covered too: a command that may concern the skills folder asks, unless it is
+one plain read-only command (``cat``, ``ls``, ``grep``...). "May concern" is read
+loosely
+on purpose: once the quotes, backslashes and doubled slashes are removed, the command
+contains ``skil`` or ``.openjarvis``, or it runs in a folder under the memory folder (so
+``cd ../skills`` is seen). ``cp``, ``mv``, ``sed -i``,
 ``tee``, a redirection or ``python -c`` aimed at a skill would otherwise change it with
 no card in ``acceptEdits`` (and in Custom with "any command"). Limit: a command that
-reaches the folder without naming it (``cd`` there first, then a relative path) is not
-seen. The hook also fails closed: if it cannot read its input but that input names the
+builds the path out of pieces that never contain those words (a shell variable holding
+half of it, an unrelated link) is not seen. The hook also fails closed: if it cannot
+read its input but that input names the
 skills folder, it asks.
 
 The rule is the same as ``memory_skills.allows`` (a test keeps the two equal); this
@@ -33,14 +38,25 @@ from pathlib import Path
 from typing import Any, Optional
 
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
-# The one-word commands that only read; anything else naming the folder asks.
-READ_ONLY = frozenset(
-    "cat ls grep egrep fgrep rg head tail wc stat tree file du find less more "
-    "sort uniq diff cmp realpath readlink basename dirname".split()
-)
-SHELL_TRICKS = re.compile(r"[>;&|`<]|\$\(|-exec\b|-delete\b|-fprint|\s-i\b|--in-place")
-FOLDER_SUFFIX = "memory/skills"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,58}[a-z0-9]|[a-z0-9]")
+# The commands whose only job is to read. `less`/`more` (they run commands) and `uniq`
+# (its second argument is an output file) are left out on purpose.
+READ_ONLY = frozenset(
+    "cat ls grep egrep fgrep rg head tail wc stat tree file du find "
+    "sort diff cmp realpath readlink basename dirname".split()
+)
+# Writers dressed as readers: `find -execdir`, `rg --pre`, `sort -o out`...
+SHELL_TRICKS = re.compile(
+    r"[>;&|`<]|-exec(dir)?\b|-ok(dir)?\b|-delete\b|-fprint|-fls\b|--output\b|--pre\b"
+    r"|--in-place"
+)
+OUTPUT_FLAG = re.compile(r"(^|\s)-o\b|(^|\s)-[a-zA-Z]*o\b")
+OUTPUT_FLAG_COMMANDS = frozenset({"sort", "tree"})
+# Harmless redirections that are no write at all.
+HARMLESS = re.compile(r"\s*(2>\s*/dev/null|2>&1|&>\s*/dev/null|>\s*/dev/null)")
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+# What a command that may touch the skills folder looks like, however it is spelled.
+FOLDER_WORDS = ("skil", ".openjarvis")
 
 
 def _inside(path: str, root: Path) -> Optional[tuple[str, ...]]:
@@ -71,6 +87,42 @@ def may_write_alone(tool: str, path: str, root: Path) -> bool:
     return False
 
 
+def normalise(command: str) -> str:
+    """The command with the quotes, backslashes, `//` and `/./` taken out."""
+    text = re.sub(r"[\'\"\\]", "", command)
+    return re.sub(r"/(\.?/)+", "/", text).lower()
+
+
+def names_folder(command: str, root: Path, cwd: str = "") -> bool:
+    """Does this command (or the folder it runs in) concern the skills folder?"""
+    flat = normalise(command)
+    if any(word in flat for word in FOLDER_WORDS):
+        return True
+    for known in (str(root), os.path.realpath(root)):
+        if known.lower() in flat:
+            return True
+    if cwd and os.path.isabs(cwd):
+        # A window keeping its memory runs in ~/.openjarvis/memory/<repo>: `../skills`
+        # reaches the folder without naming it.
+        return _inside(cwd, root.parent) is not None or _inside(cwd, root) is not None
+    return False
+
+
+def bash_is_read_only(command: str) -> bool:
+    """One plain command whose first word only reads (no redirect, pipe, -o...)."""
+    if "$(" in command or "`" in command:
+        return False
+    plain = HARMLESS.sub(" ", QUOTED.sub(" ", command))
+    if SHELL_TRICKS.search(plain):
+        return False
+    words = plain.split()
+    if not words or words[0] not in READ_ONLY:
+        return False
+    if words[0] in OUTPUT_FLAG_COMMANDS and OUTPUT_FLAG.search(plain):
+        return False
+    return True
+
+
 def _ask(why: str) -> dict:
     return {
         "hookSpecificOutput": {
@@ -81,28 +133,13 @@ def _ask(why: str) -> dict:
     }
 
 
-def names_folder(text: str, root: Path) -> bool:
-    return (
-        FOLDER_SUFFIX in text
-        or str(root) in text
-        or str(os.path.realpath(root)) in text
-    )
-
-
-def bash_is_read_only(command: str) -> bool:
-    """One plain command whose first word only reads (no redirect, pipe, -i...)."""
-    if SHELL_TRICKS.search(command):
-        return False
-    words = command.split()
-    return bool(words) and words[0] in READ_ONLY
-
-
 def decide(event: dict[str, Any], root: Path) -> Optional[dict]:
     tool = event.get("tool_name")
     if tool == "Bash":
         args = event.get("tool_input")
         command = str(args.get("command") or "") if isinstance(args, dict) else ""
-        if names_folder(command, root) and not bash_is_read_only(command):
+        cwd = str(event.get("cwd") or "")
+        if names_folder(command, root, cwd) and not bash_is_read_only(command):
             return _ask(
                 "This command names the skills folder and may change a skill: "
                 "the owner has to accept it."
@@ -134,7 +171,7 @@ def main() -> int:
     except Exception:  # noqa: BLE001 - a hook failure must not stop a window, but...
         # ...never fail open on something that names the skills folder: ask.
         try:
-            if FOLDER_SUFFIX in raw:
+            if any(word in normalise(raw) for word in FOLDER_WORDS):
                 print(json.dumps(_ask("The skills guard could not check this call.")))
         except Exception:  # noqa: BLE001
             pass
