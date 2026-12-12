@@ -265,3 +265,45 @@ def test_harmless_forms_of_reading_do_not_ask(root):
     # ... but the readers that write are not "reading"
     for command in (f"sort -o out {root}/INDEX.md", f"uniq {root}/INDEX.md out"):
         assert asks(gate.decide(bash(command), root)), command
+
+
+def test_a_command_on_several_lines_is_not_one_reading(root):
+    target = root / "tests" / "demo" / "SKILL.md"
+    for command in (
+        f"ls {root}\ncp a.md {target}",
+        f"cat {root}/INDEX.md\r\nrm {target}",
+        f"grep -rn x {root}\n\necho hacked > {target}",
+        f"head {root}/INDEX.md\ncd {root} && sed -i s/a/b/ tests/demo/SKILL.md",
+    ):
+        assert asks(gate.decide(bash(command), root)), command
+    # a newline inside quotes is only text: it is still one plain reading
+    assert gate.decide(bash(f'grep -n "a\nb" {root}/INDEX.md'), root) is None
+
+
+def test_ordinary_work_that_only_mentions_the_word_does_not_ask(root):
+    for command in (
+        'git commit -m "add the skills tab"',
+        "git add src/openjarvis/server/memory_skills.py",
+        "git diff src/openjarvis/server/hooks/skills_gate.py",
+        "git log --oneline -5 -- tests/server/test_skills_gate.py",
+        "git status",
+        "uv run pytest tests/server/test_skills_gate.py -q",
+        "uv run ruff check src/openjarvis/server/hooks/skills_gate.py",
+        "grep -rn skills src | head",
+        "tail -f ~/.openjarvis/journal/logs.jsonl | grep error",
+        "cp a.txt notes/skills-ideas.txt",
+        "mv old_skills.py new_skills.py",
+    ):
+        assert gate.decide(bash(command), root) is None, command
+
+
+def test_a_path_through_the_skills_folder_still_asks_whatever_the_command(root):
+    for command in (
+        "git add ~/.openjarvis/memory/skills/tests/x/SKILL.md",
+        "git checkout -- ../skills/tests/x/SKILL.md",
+        "cp a.md some/skills/x/SKILL.md",
+        "mv notes.md docs/SKILL.md",
+        "touch ~/.openjarvis/memory/anything",
+        "cp x $HOME/.openjarvis/memory/skills/a",
+    ):
+        assert asks(gate.decide(bash(command), root)), command
