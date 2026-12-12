@@ -1758,10 +1758,13 @@ class FakeScreen:
         self.calls: list[tuple[str, dict]] = []
         self.windows: list[FakeWindow] = []
         self.clients = 1  # a screen is open
+        self.fail: set[str] = set()  # commands that answer "not ok"
         app.state.jarvis_bridge = self
 
     async def call(self, name, args, timeout=None):
         self.calls.append((name, args))
+        if name in self.fail:
+            return {"ok": False, "error": f"{name} refused"}
         if name == "new_claude_tab":
             win = FakeWindow(cwd=args["repo"])
             win.id = f"win{len(self.windows) + 1}"
@@ -1773,7 +1776,7 @@ class FakeScreen:
             return {
                 "ok": True,
                 "result": {
-                    "chat": "k",
+                    "chat": "k" if len(self.windows) == 1 else f"k{len(self.windows)}",
                     "session": win.id,
                     "repo": args["repo"],
                     "prompt_sent": True,
@@ -2024,6 +2027,120 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_the_yes_button_goes_to_the_window_it_was_offered_for(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("first"))
+            win1 = screen.windows[0]
+            await win1.push(done("One."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            # Ultron opens a second window in the same repo: it becomes the active one
+            win2 = FakeWindow(cwd="/r/ultron-app")
+            win2.id, win2.busy = "win2", False
+            pb.manager_of(bridge.app).sessions["win2"] = win2
+            await bridge.follow_window(win2, "/r/ultron-app", chat="k2")
+            win1.busy = False
+            await bridge.handle_update(msg("more"))
+            assert win2.sent == ["more"] and win1.sent == []
+            await win2.push(done("Two."))
+            await settle(bridge, fake, lambda: any("Two." in t for t in fake.sent()))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            await bridge.handle_update(press(f"s:{offer_token(fake)}"))
+            assert screen.named("send_prompt")[-1]["chat"] == "k2"
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_window_reporting_a_full_subscription_pauses_the_relay(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("first"))
+            win = screen.windows[0]
+            limit = {
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "unifiedWindows": {"five_hour": {"utilization": 0.97}}
+                },
+            }
+            await win.push(limit, done("One."))
+            await settle(bridge, fake, lambda: any("One." in t for t in fake.sent()))
+            win.busy = False
+            await bridge.handle_update(msg("next"))
+            assert "paused" in fake.sent()[-1] and win.sent == []
+            # an old figure no longer blocks: the next window event will refresh it
+            real = bridge.clock
+            bridge.clock = lambda: real() + pb.USAGE_STALE_SECONDS + 1
+            await bridge.handle_update(msg("next"))
+            assert win.sent == ["next"]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_names_that_start_like_an_article_are_kept(self):
+        parse = pb.phone_repos.parse_switch
+        assert parse("va sur Lens") == "Lens"
+        assert parse("go to theme-kit") == "theme-kit"
+        assert parse("passe sur laravel-app") == "laravel-app"
+        assert parse("passe sur l'app") == "app"
+        assert parse("passe sur le repo lib") == "lib"
+        assert parse("go to the lib") == "lib"
+
+    def test_coming_back_shows_the_next_step_line_again(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("first"))
+            await screen.windows[0].push(done("One."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            await bridge.handle_update(msg("/repo lib"))
+            await bridge.handle_update(msg("/repo ultron-app"))
+            assert "Lance les tests" in fake.sent()[-1]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_new_is_not_undone_by_going_back_and_forth(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("go"))
+            await bridge.handle_update(msg("/new"))
+            await bridge.handle_update(msg("/repo lib"))
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("again"))
+            assert len(screen.named("new_claude_tab")) == 2  # a fresh window
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_the_repo_is_opened_in_the_app_before_its_first_window(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo ultron-app"))
+            screen.calls.clear()
+            await bridge.handle_update(msg("go"))
+            names = [n for n, _ in screen.calls]
+            assert names.index("open_repo") < names.index("new_claude_tab")
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_repo_the_app_cannot_open_is_said_plainly(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo ultron-app"))
+            screen.fail.add("open_repo")
+            await bridge.handle_update(msg("go"))
+            assert "open_repo refused" in fake.sent()[-1]
+            assert screen.named("new_claude_tab") == []
+            await end(bridge)
+
+        asyncio.run(go())
+
     def test_a_busy_or_waiting_window_is_not_written_to(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()
@@ -2070,9 +2187,9 @@ class TestRelayMode:
             bridge, fake, screen = relay_bridge()
             calls = []
 
-            async def advice(prompt, answer, files, model=None):
+            async def advice(*, name, answer, cwd, files, model):
                 calls.append(1)
-                return "Run the tests"
+                return "Run the tests", {}
 
             bridge.recommender = advice
             await bridge.handle_update(msg("/repo ultron-app"))

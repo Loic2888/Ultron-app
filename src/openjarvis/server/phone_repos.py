@@ -16,7 +16,7 @@ from typing import Any, Optional
 _SWITCH = re.compile(
     r"(?is)^\s*(?:passe|passer|va|vas|aller|bascule|basculer|change|changer|"
     r"travaille|travailler|switch|go|work)\s+(?:sur|vers|on|to|in)\s+"
-    r"(?:(?:le|la|les|l'|the)\s*)?(?:(?:repo|repository|d[ée]p[ôo]t|projet|project)\s+)?"
+    r"(?:(?:(?:le|la|les|the)\s+|l')\s*)?(?:(?:repo|repository|d[ée]p[ôo]t|projet|project)\s+)?"
     r"(?P<name>[^\n,;:?]+?)[\s.!]*$"
 )
 _CONJUNCTIONS = re.compile(r"(?i)\b(?:et|puis|and|then|pour|to|afin|because|car)\b")

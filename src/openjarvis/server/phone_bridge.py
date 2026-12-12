@@ -91,6 +91,10 @@ MAX_VOICE_BYTES = 8 * 1024 * 1024
 # in the app).
 WINDOW_SLOW_SECONDS = 120.0
 MAX_CHOICES = 6  # repo buttons offered when a name is ambiguous
+# A usage figure older than this is not trusted to refuse work: a window's next
+# rate_limit_event will refresh it (otherwise a high value seen once would block
+# every message, the refresh included).
+USAGE_STALE_SECONDS = 600.0
 MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
 # The model that answers on the phone (``OPENULTRON_PHONE_MODEL`` changes it).
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -528,6 +532,7 @@ class PhoneBridge:
         self.timer: Optional[asyncio.Task] = None
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
+        self.usage_seen: dict[str, float] = {}  # when each figure was read
         self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
         self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
         self.relay_at: deque[float] = deque()  # when each relay message was sent
@@ -707,10 +712,23 @@ class PhoneBridge:
         if command == "/stop":
             return await self._stop()
         if command == "/new":
-            await self._drop_session()
+            session = self.session
+            if (
+                session is not None
+                and not session.closed
+                and (session.busy or session.pending)
+            ):
+                note = " (Ultron is still working: /stop it first to reset it too)"
+            else:
+                await self._drop_session()
+                note = ""
             if self.active is not None:
                 self.active["window"] = None
-            return await self.say("Fresh start. Your next message opens a new window.")
+                self.active["chat"] = ""
+                self.windows.pop(self.active["path"], None)
+            return await self.say(
+                "Fresh start. Your next message opens a new window." + note
+            )
         if command == "/repo":
             if not rest:
                 return await self.say(self._where())
@@ -794,6 +812,11 @@ class PhoneBridge:
             raise NoScreen(
                 "No Ultron screen is open. Open the app in the browser first."
             )
+        opened = await screen.call("open_repo", {"path": repo})
+        if not opened.get("ok"):
+            why = opened.get("error") or "unknown"
+            await self.say(f"Could not open the repo in the app: {why}")
+            return None
         outcome = await screen.call(
             "new_claude_tab", {"repo": repo, "prompt": first_text}
         )
@@ -858,7 +881,9 @@ class PhoneBridge:
         screen = getattr(self.app.state, "jarvis_bridge", None)
         if screen is not None:
             try:
-                await screen.call("open_repo", {"path": path})
+                opened = await screen.call("open_repo", {"path": path})
+                if not opened.get("ok"):
+                    note = f" (the app could not open it: {opened.get('error') or '?'})"
             except NoScreen:
                 note = " (the app is closed: open it before your first message)"
         await self.say(f"Now on {name}{note}.")
@@ -875,7 +900,7 @@ class PhoneBridge:
                     ]
                 ]
                 self.last_offer = token
-            sent = await self._say_safe(last["body"], buttons)
+            sent = await self._say_safe(last["body"], buttons, last.get("tail", ""))
             if buttons and sent is not None:
                 offer.message_id = (sent or {}).get("message_id")
 
@@ -933,9 +958,27 @@ class PhoneBridge:
             self.sent_at.popleft()
         return len(self.sent_at)
 
+    def _set_usage(self, key: str, value: Any) -> None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            self.usage[key] = float(value)
+            self.usage_seen[key] = self.clock()
+
+    def _note_usage(self, event: dict) -> None:
+        """Read the subscription windows from a ``rate_limit_event`` (of any chat)."""
+        windows = (event.get("rate_limit_info") or {}).get("unifiedWindows") or {}
+        for key in ("five_hour", "seven_day"):
+            self._set_usage(key, (windows.get(key) or {}).get("utilization"))
+
+    def _usage_now(self, key: str) -> Optional[float]:
+        """The last figure, unless it is too old to refuse work on its own."""
+        seen = self.usage_seen.get(key)
+        if seen is not None and self.clock() - seen > USAGE_STALE_SECONDS:
+            return None
+        return self.usage[key]
+
     def _usage_stop(self) -> Optional[str]:
         """Why remote work is paused by the subscription windows, else None."""
-        five, week = self.usage["five_hour"], self.usage["seven_day"]
+        five, week = self._usage_now("five_hour"), self._usage_now("seven_day")
         if five is not None and five >= self.cfg.five_hour_stop:
             return (
                 "Remote tasks are paused: the 5 h subscription window is at "
@@ -1083,7 +1126,13 @@ class PhoneBridge:
         if self.active is not None and self.active.get("path") == str(
             repo or window.cwd
         ):
-            self.active["window"] = window
+            if self.active.get("window") is not window:
+                # Another window of the repo became the active one (Ultron opened
+                # it): its chat key replaces the old one, never the other way round.
+                self.active["window"] = window
+                self.active["chat"] = chat
+            elif chat:
+                self.active["chat"] = chat
         cursor = window.next_seq
         sent_seq = None
         for event in reversed(window.events):  # the message just sent
@@ -1222,6 +1271,8 @@ class PhoneBridge:
                 await self._close_window_cards(window.id, "the window stopped")
                 if event.get("during_turn"):
                     await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
+        elif kind == "rate_limit_event":
+            self._note_usage(event)
         elif kind == "assistant" and not event.get("replayed"):
             for block in (event.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
@@ -1343,6 +1394,7 @@ class PhoneBridge:
             self.last_offer = token
         self.last_relay[path] = {
             "body": body,
+            "tail": tail,
             "token": token if offer is not None else None,
         }
 
@@ -1407,9 +1459,9 @@ class PhoneBridge:
                 logger.exception("phone bridge: recommendation failed")
                 text, windows = None, {}
             for key in ("five_hour", "seven_day"):
-                value = ((windows or {}).get(key) or {}).get("utilization")
-                if isinstance(value, (int, float)):
-                    self.usage[key] = float(value)
+                self._set_usage(
+                    key, ((windows or {}).get(key) or {}).get("utilization")
+                )
             suggestion = tidy_suggestion(text or "")
             if not suggestion:
                 return (
@@ -1732,11 +1784,7 @@ class PhoneBridge:
             if isinstance(model, str) and model:
                 self.model_in_use = model
         elif kind == "rate_limit_event":
-            windows = ((event.get("rate_limit_info") or {}).get("unifiedWindows")) or {}
-            for name in ("five_hour", "seven_day"):
-                value = (windows.get(name) or {}).get("utilization")
-                if isinstance(value, (int, float)):
-                    self.usage[name] = float(value)
+            self._note_usage(event)
         elif kind == "result":
             if self.timer:
                 self.timer.cancel()
@@ -1756,7 +1804,7 @@ class PhoneBridge:
                 body = "Done."
             texts.clear()
             self.last_offer = None  # a plain "oui" now answers Ultron, not an offer
-            await self.say(body)
+            await self.say(scrub(body, (self.cfg.token,)))
         elif kind == "jarvis":
             await self._on_jarvis_event(session, event)
 
