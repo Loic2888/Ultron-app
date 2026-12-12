@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from collections import deque
@@ -49,8 +50,14 @@ from typing import Any, Mapping, Optional
 import httpx
 from fastapi import APIRouter, Request
 
-from openjarvis.server import integrations, jarvis_policy
-from openjarvis.server.claude_routes import SessionLimit, make_session, manager_of
+from openjarvis.security.credential_stripper import CredentialStripper
+from openjarvis.server import integrations, jarvis_policy, journal
+from openjarvis.server.claude_routes import (
+    EDIT_TOOLS,
+    SessionLimit,
+    make_session,
+    manager_of,
+)
 
 logger = logging.getLogger("openjarvis.phone")
 
@@ -59,6 +66,11 @@ POLL_SECONDS = 25
 MAX_REPLY_CHARS = 3800  # Telegram refuses more than 4096 per message
 MAX_VOICE_SECONDS = 180
 MAX_VOICE_BYTES = 8 * 1024 * 1024
+# A Claude Code window followed for the owner: say it is still working after this
+# long, and never send more than this many characters of one answer (the rest is
+# in the app).
+WINDOW_SLOW_SECONDS = 120.0
+MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
 # The model that answers on the phone (``OPENULTRON_PHONE_MODEL`` changes it).
 DEFAULT_MODEL = "claude-sonnet-5-5"
 
@@ -75,6 +87,52 @@ HELP = (
 )
 
 
+# What an answer must never carry to the phone: the stripper's patterns (API keys,
+# AWS, GitHub, Slack, Bearer) plus the formats it misses.
+_MORE_SECRETS = [
+    (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"), "telegram_token"),
+    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "github_token"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"), "github_token"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "slack_token"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), "google_key"),
+    (re.compile(r"\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}"), "jwt"),
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "private_key",
+    ),
+]
+_ASSIGNED_SECRET = re.compile(
+    r"(?i)\b([\w-]*(?:api[_-]?key|secret|token|passw(?:or)?d)[\w-]*)(\s*[=:]\s*)"
+    r"[\"']?([^\s\"']{8,})"
+)
+
+
+def scrub(text: str, known: tuple[str, ...] = ()) -> str:
+    """Hide secrets in a text before it goes to Telegram."""
+    for value in known:
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    text = CredentialStripper().strip(text)
+    for pattern, label in _MORE_SECRETS:
+        text = pattern.sub(f"[REDACTED:{label}]", text)
+    return _ASSIGNED_SECRET.sub(r"\1\2[REDACTED]", text)
+
+
+@dataclass
+class _Turn:
+    """What one Claude Code window did since the owner's last message to it."""
+
+    texts: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    slow: Optional[asyncio.Task] = None
+    limit: Optional[asyncio.Task] = None  # stops a phone turn that runs too long
+    seq: int = -1  # seq of the user message that started the turn being followed
+    remote: set[int] = field(default_factory=set)  # user messages sent from the phone
+
+
 @dataclass(frozen=True)
 class PhoneConfig:
     token: str = field(repr=False)  # never printed
@@ -84,6 +142,7 @@ class PhoneConfig:
     five_hour_stop: float = 0.85  # refuse new tasks above this share of the 5 h window
     week_stop: float = 0.95
     turn_timeout: float = 900.0
+    window_timeout: float = 1800.0  # longest turn of a window started from the phone
     model: str = DEFAULT_MODEL
     api_base: str = TELEGRAM_API
 
@@ -118,6 +177,7 @@ class PhoneConfig:
             max_per_hour=int(number("MAX_PER_HOUR", 40)),
             max_text=int(number("MAX_TEXT", 2000)),
             turn_timeout=number("TURN_SECONDS", 900.0),
+            window_timeout=number("WINDOW_SECONDS", 1800.0),
             model=lookup("MODEL") or DEFAULT_MODEL,
         )
 
@@ -224,6 +284,10 @@ class PhoneBridge:
         self.timer: Optional[asyncio.Task] = None
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
+        self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
+        self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
+        self.relay_at: deque[float] = deque()  # when each relay message was sent
+        self.relay_notice_at: Optional[float] = None
         self.model_in_use: Optional[str] = None  # what `claude` says it runs
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
         self.rejected = 0
@@ -462,6 +526,11 @@ class PhoneBridge:
         self.pump = asyncio.create_task(self._pump(self.session))
         return self.session
 
+    async def stop_relays(self) -> None:
+        for task in list(self.watchers.values()):
+            task.cancel()
+        self.watchers.clear()
+
     async def _drop_session(self) -> None:
         if self.timer:
             self.timer.cancel()
@@ -490,6 +559,202 @@ class PhoneBridge:
                 )
 
         self.timer = asyncio.create_task(limit())
+
+    # ---- the Claude Code windows started from the phone ---------------------------
+
+    async def follow_window(self, window, repo: str, title: str = "") -> None:
+        """Send the owner every answer of *window* (a Claude Code chat), from now on.
+
+        Called when Ultron opens a window or sends it a prompt. One relay per window,
+        independent of Ultron's own turn: it goes on if Ultron's session is stopped."""
+        cursor = window.next_seq
+        sent_seq = None
+        for event in reversed(window.events):  # the message just sent
+            if event.get("type") == "jarvis" and event.get("kind") == "user_message":
+                cursor = sent_seq = event["seq"]
+                break
+        task = self.watchers.get(window.id)
+        if task is not None and not task.done():
+            if sent_seq is not None:
+                self._mark_remote(window, self.turns[window.id], sent_seq)
+            return
+        name = Path(repo or window.cwd).name or str(repo)
+        turn = self.turns[window.id] = _Turn()
+        if sent_seq is not None:
+            turn.remote.add(sent_seq)
+        self.watchers[window.id] = asyncio.create_task(
+            self._relay(window, name, cursor, turn)
+        )
+        journal.log("phone", f"Relais Telegram : fenêtre {name} suivie", repo=repo)
+
+    def _mark_remote(self, window, turn: _Turn, seq: int) -> None:
+        """This user message came from the phone: its turn gets the time limit."""
+        turn.remote.add(seq)
+        if turn.seq == seq and turn.limit is None:  # the relay already saw it
+            turn.limit = asyncio.create_task(self._window_limit(window, turn))
+
+    async def _window_limit(self, window, turn: _Turn) -> None:
+        try:
+            await asyncio.sleep(self.cfg.window_timeout)
+            if window.busy:
+                try:
+                    await window.interrupt()
+                except Exception:  # noqa: BLE001
+                    pass
+                name = Path(window.cwd).name
+                await self._say_safe(
+                    f"Stopped: {name} ran longer than "
+                    f"{round(self.cfg.window_timeout / 60)} minutes."
+                )
+        except asyncio.CancelledError:
+            pass
+
+    async def _relay(self, window, name: str, cursor: int, turn: _Turn) -> None:
+        try:
+            while not window.closed:
+                async with window.cond:
+                    start = max(cursor, window.first_seq)
+                    batch = window.events[start - window.first_seq :]
+                    if not batch:
+                        try:
+                            await asyncio.wait_for(window.cond.wait(), 5.0)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
+                for event in batch:
+                    cursor = event["seq"] + 1
+                    await self._on_window_event(window, name, event, turn)
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            logger.exception("phone bridge: window relay failed")
+        finally:
+            for task in (turn.slow, turn.limit):
+                if task:
+                    task.cancel()
+            self.watchers.pop(window.id, None)
+            self.turns.pop(window.id, None)
+
+    async def _say_safe(self, text: str) -> None:
+        """Send a relay message to the owner, within the hourly limit.
+
+        A Telegram failure is logged and never ends a relay. Past the limit
+        (the same number as the owner's own messages per hour) the owner is told
+        once, then nothing is sent until the hour has passed: the answers stay in
+        the app."""
+        now = self.clock()
+        while self.relay_at and now - self.relay_at[0] > 3600:
+            self.relay_at.popleft()
+        if len(self.relay_at) >= self.cfg.max_per_hour:
+            if self.relay_notice_at is None or now - self.relay_notice_at > 3600:
+                self.relay_notice_at = now
+                text = (
+                    f"Relay paused: {self.cfg.max_per_hour} messages from your "
+                    "windows in the last hour. Their answers stay in the app."
+                )
+            else:
+                journal.log(
+                    "phone", "Relais Telegram : message retenu (limite horaire)"
+                )
+                return
+        else:
+            self.relay_at.append(now)
+        try:
+            await self.say(text)
+        except TelegramError as exc:
+            logger.warning("phone bridge: could not send a relay message: %s", exc)
+            journal.log(
+                "phone", f"Relais Telegram : envoi échoué ({exc})", level="warn"
+            )
+
+    async def _on_window_event(self, window, name: str, event: dict, turn: _Turn):
+        kind = event.get("type")
+        if kind == "jarvis":
+            what = event.get("kind")
+            if what == "user_message":
+                turn.texts.clear()
+                turn.files.clear()
+                turn.seq = event["seq"]
+                for task in (turn.slow, turn.limit):
+                    if task:
+                        task.cancel()
+                turn.slow = asyncio.create_task(self._still_working(name))
+                turn.limit = None
+                if turn.seq in turn.remote:
+                    turn.limit = asyncio.create_task(self._window_limit(window, turn))
+            elif what == "approval":
+                tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
+                await self._say_safe(
+                    f"📂 {name} waits for your approval in the app ({tool}). "
+                    "Answer it on the PC."
+                )
+            elif what == "process_exit" and event.get("during_turn"):
+                await self._say_safe(f"📂 {name}: the window stopped unexpectedly.")
+        elif kind == "assistant" and not event.get("replayed"):
+            for block in (event.get("message") or {}).get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and str(block.get("text", "")).strip():
+                    turn.texts.append(str(block["text"]).strip())
+                elif (
+                    block.get("type") == "tool_use" and block.get("name") in EDIT_TOOLS
+                ):
+                    args = (
+                        block.get("input")
+                        if isinstance(block.get("input"), dict)
+                        else {}
+                    )
+                    path = args.get("file_path") or args.get("notebook_path")
+                    if isinstance(path, str) and path:
+                        rel = self._relative(path, window.cwd)
+                        if rel not in turn.files:
+                            turn.files.append(rel)
+        elif kind == "result":
+            for task in (turn.slow, turn.limit):
+                if task:
+                    task.cancel()
+            turn.slow = turn.limit = None
+            await self._send_window_answer(name, event, turn)
+            turn.texts.clear()
+            turn.files.clear()
+
+    @staticmethod
+    def _relative(path: str, cwd: str) -> str:
+        try:
+            return str(Path(path).resolve().relative_to(Path(cwd).resolve()))
+        except (ValueError, OSError):
+            return Path(path).name
+
+    async def _still_working(self, name: str) -> None:
+        try:
+            await asyncio.sleep(WINDOW_SLOW_SECONDS)
+            await self._say_safe(f"⏳ {name} is still working…")
+        except asyncio.CancelledError:
+            pass
+
+    async def _send_window_answer(self, name: str, event: dict, turn: _Turn) -> None:
+        failed = event.get("is_error") is True
+        answer = event.get("result") if isinstance(event.get("result"), str) else ""
+        answer = answer.strip() or "\n\n".join(turn.texts)
+        if failed and event.get("subtype") == "error_during_execution" and not answer:
+            head, answer = "stopped", "Interrupted."
+        elif failed:
+            head = "error"
+            answer = answer or str(event.get("subtype") or "unknown error")
+        else:
+            head, answer = "done", answer or "(no text)"
+        if len(answer) > MAX_RELAY_CHARS:
+            answer = (
+                answer[:MAX_RELAY_CHARS].rstrip()
+                + "\n… (shortened, the rest is in the app)"
+            )
+        body = f"📂 {name} — {head}\n\n{scrub(answer, (self.cfg.token,))}"
+        if turn.files:
+            shown = ", ".join(turn.files[:8])
+            more = f" (+{len(turn.files) - 8})" if len(turn.files) > 8 else ""
+            body += f"\n\nFiles changed ({len(turn.files)}): {shown}{more}"
+        journal.log("phone", f"Relais Telegram : réponse de {name} ({head})")
+        await self._say_safe(body)
 
     # ---- what Ultron says ---------------------------------------------------------
 
@@ -643,6 +908,7 @@ def install_phone_bridge(app: Any, environ: Optional[Mapping[str, str]] = None) 
                 pass
         bridge = state.get("bridge")
         if bridge is not None:
+            await bridge.stop_relays()
             await bridge._drop_session()
         api = state.get("api")
         if api is not None:

@@ -192,6 +192,31 @@ async def _window_job(bridge: Bridge, prompt: str) -> dict[str, Any]:
     return done
 
 
+async def _follow_on_phone(request: Request, session: Any, outcome: dict) -> None:
+    """When the phone's Ultron starts work in a window, send its answers to the phone.
+
+    Only for the Ultron session of the Telegram robot, never for the app's own panel."""
+    phone = getattr(request.app.state, "phone_bridge", None)
+    result = outcome.get("result") if outcome.get("ok") else None
+    if phone is None or getattr(phone, "session", None) is not session:
+        return
+    if not isinstance(result, dict) or not result.get("session"):
+        return
+    mgr = getattr(request.app.state, "claude_manager", None)
+    window = mgr.sessions.get(str(result["session"])) if mgr else None
+    if window is None or window.kind != "code" or window.closed:
+        return
+    if result.get("prompt_sent") is False:
+        return  # a window opened without a message: nothing to follow yet
+    await phone.follow_window(
+        window, str(result.get("repo") or window.cwd), str(result.get("title") or "")
+    )
+    result["relay"] = (
+        "Its answers are sent to the owner's phone automatically: do not copy "
+        "them, just say the window is working."
+    )
+
+
 def _bridge(request: Request) -> Bridge:
     bridge = getattr(request.app.state, "jarvis_bridge", None)
     if bridge is None:
@@ -457,6 +482,8 @@ def create_jarvis_router() -> APIRouter:
                 outcome = await _bridge(request).call(
                     name, args, timeout=SCREEN_TIMEOUT + wait
                 )
+                if name in ("new_claude_tab", "send_prompt"):
+                    await _follow_on_phone(request, session, outcome)
                 return outcome
             if name == "find_repos":
                 return {"ok": True, "result": find_repos(str(args.get("query", "")))}

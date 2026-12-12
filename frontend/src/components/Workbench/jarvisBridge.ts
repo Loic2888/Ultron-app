@@ -151,7 +151,13 @@ export async function executeCommand(
         if (chat?.status !== 'ready') throw new Error(chat?.error || 'The chat did not start.');
         await d.claude().send(tab.chat, prompt);
       }
-      return { chat: tab.chat, title: tab.title, repo, prompt_sent: prompt !== '' };
+      return {
+        chat: tab.chat,
+        session: d.claude().chats[tab.chat]?.sessionId ?? null,
+        title: tab.title,
+        repo,
+        prompt_sent: prompt !== '',
+      };
     }
 
     case 'new_terminal': {
@@ -174,7 +180,7 @@ export async function executeCommand(
         throw new Error(`${title} is waiting for the owner's approval. Ask them to answer it first.`);
       }
       await d.claude().send(key, message);
-      return { sent: true, chat: key, title };
+      return { sent: true, chat: key, session: chat.sessionId, title, repo };
     }
 
     case 'read_chat': {

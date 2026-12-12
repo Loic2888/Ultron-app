@@ -72,6 +72,67 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENJARVIS_CLAUDE_BIN", str(path))
 
 
+class FakeWindow:
+    """The part of a Claude Code chat the relay reads: events, a condition, a cwd."""
+
+    kind = "code"
+
+    def __init__(self, cwd="/home/x/Ultron-app"):
+        self.id = "w1"
+        self.cwd = cwd
+        self.closed = False
+        self.first_seq = 0
+        self.next_seq = 0
+        self.events: list[dict] = []
+        self.cond = asyncio.Condition()
+        self.busy = True
+        self.interrupted = False
+
+    async def interrupt(self):
+        self.interrupted = True
+        self.busy = False
+
+    async def push(self, *events):
+        async with self.cond:
+            for event in events:
+                self.events.append({"seq": self.next_seq, **event})
+                self.next_seq += 1
+            self.cond.notify_all()
+
+
+USER = {"type": "jarvis", "kind": "user_message", "text": "go"}
+
+
+def said(text, name="Ultron-app", **kw):
+    return {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        **kw,
+    }
+
+
+def edit(path):
+    return {
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "name": "Edit", "input": {"file_path": path}}
+            ],
+        },
+    }
+
+
+def done(text="all done", **kw):
+    return {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "result": text,
+        **kw,
+    }
+
+
 class FakeTelegram:
     """Records what the bridge sends; replies like the Bot API."""
 
@@ -379,6 +440,296 @@ class TestOwnerTasks:
             await finish(bridge)
 
         asyncio.run(go())
+
+    def test_the_answer_of_a_followed_window_reaches_the_owner(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            # an earlier turn must not be sent again
+            await win.push(
+                {"type": "jarvis", "kind": "user_message", "text": "old"},
+                said("old answer"),
+                done("old answer"),
+                USER,
+                said("working on it"),
+                edit("/home/x/Ultron-app/src/a.py"),
+                edit("/home/x/Ultron-app/src/a.py"),
+                edit("/home/x/Ultron-app/README.md"),
+            )
+            await bridge.follow_window(win, "/home/x/Ultron-app", "Chat 1")
+            await win.push(done("The change is made."))
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 1)
+            text = fake.sent()[0]
+            assert text.startswith("📂 Ultron-app — done")
+            assert "The change is made." in text and "old answer" not in text
+            assert "Files changed (2): src/a.py, README.md" in text
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_every_turn_is_relayed_and_nothing_leaks_between_turns(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/home/x/Ultron-app")
+            await win.push(edit("/home/x/Ultron-app/a.py"), done("first"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            await win.push(USER, said("thinking"), done("second"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 2)
+            assert "first" in fake.sent()[0] and "a.py" in fake.sent()[0]
+            assert "second" in fake.sent()[1] and "a.py" not in fake.sent()[1]
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_window_is_followed_once(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            first = bridge.watchers["w1"]
+            await bridge.follow_window(win, "/r/app")
+            assert bridge.watchers["w1"] is first
+            await win.push(done("x"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            assert len(fake.sent()) == 1  # one relay, one message
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_errors_interruptions_and_approvals_are_reported(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(
+                {"type": "jarvis", "kind": "approval", "tool_name": "Bash"},
+                {
+                    "type": "result",
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "result": None,
+                },
+                USER,
+                {
+                    "type": "result",
+                    "subtype": "error_max_turns",
+                    "is_error": True,
+                    "result": "Too many turns",
+                },
+            )
+            await settle(bridge, fake, lambda: len(fake.sent()) == 3)
+            first, second, third = fake.sent()
+            assert "waits for your approval" in first and "Bash" in first
+            assert "app — stopped" in second and "Interrupted." in second
+            assert "app — error" in third and "Too many turns" in third
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_long_answer_is_shortened_and_a_slow_turn_gets_one_notice(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(pb, "WINDOW_SLOW_SECONDS", 0.05)
+
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await settle(
+                bridge, fake, lambda: any("still working" in t for t in fake.sent())
+            )
+            await asyncio.sleep(0.2)
+            assert sum("still working" in t for t in fake.sent()) == 1
+            await win.push(done("x" * 20000))
+            await settle(
+                bridge, fake, lambda: any("shortened" in t for t in fake.sent())
+            )
+            assert sum(len(t) for t in fake.sent()) < 2 * pb.MAX_RELAY_CHARS
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_real_chat_session_is_relayed(self, home, fake_claude):
+        async def go():
+            bridge, fake = make()
+            mgr = pb.manager_of(bridge.app)
+            window = await pb.make_session(
+                mgr,
+                cwd=home,
+                mode="auto",
+                model=None,
+                resume=None,
+                kind="code",
+                api_port=8010,
+            )
+            await window.send("hello window")
+            await bridge.follow_window(window, str(home), "Chat 1")
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 1)
+            assert fake.sent()[0].startswith(f"📂 {home.name} — done")
+            assert fake.sent()[0].endswith("ok")  # the fake claude's final answer
+            await window.send("second")
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 2)
+            await bridge.stop_relays()
+            await window.close()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_telegram_failure_does_not_stop_the_relay(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            fake.fail_next = httpx.ConnectError("network down")
+            await win.push(done("lost answer"))
+            await settle(bridge, fake, lambda: fake.fail_next is None)
+            await win.push(USER, done("second answer"))
+            await settle(bridge, fake, lambda: "second answer" in " ".join(fake.sent()))
+            assert not bridge.watchers["w1"].done()  # still following
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_relays_stop_at_the_hourly_limit_with_one_notice(self):
+        now = [1000.0]
+
+        async def go():
+            bridge, fake = make(max_per_hour=3)
+            bridge.clock = lambda: now[0]
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            for n in range(6):
+                await win.push(USER, done(f"answer {n}"))
+            await settle(bridge, fake, lambda: len(fake.sent()) >= 4)
+            await asyncio.sleep(0.3)
+            sent = fake.sent()
+            assert [t.startswith("📂") for t in sent] == [True, True, True, False]
+            assert (
+                "Relay paused" in sent[3] and len(sent) == 4
+            )  # one notice, then silence
+            # an hour later the relay speaks again
+            now[0] += 3601
+            await win.push(USER, done("answer later"))
+            await settle(bridge, fake, lambda: "answer later" in " ".join(fake.sent()))
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_turn_started_from_the_phone_has_a_time_limit(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.15)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await settle(bridge, fake, lambda: win.interrupted)
+            await settle(bridge, fake, lambda: any("Stopped" in t for t in fake.sent()))
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_turn_typed_in_the_app_is_not_stopped_by_the_phone_limit(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.1)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(done("first"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            await win.push(USER)  # typed in the app: nobody called follow_window
+            await asyncio.sleep(0.4)
+            assert win.interrupted is False
+            assert not any("Stopped" in t for t in fake.sent())
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_limit_applies_even_if_the_relay_saw_the_message_first(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.15)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(done("first"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            await win.push(USER)  # the relay reads it before follow_window is called
+            await settle(bridge, fake, lambda: bridge.turns["w1"].seq == 2)
+            win.busy = True
+            await bridge.follow_window(win, "/r/app")
+            await settle(bridge, fake, lambda: win.interrupted)
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_window_limit_can_be_set(self):
+        base = {"OPENULTRON_PHONE_BOT_TOKEN": "t", "OPENULTRON_PHONE_OWNER_ID": "77"}
+        assert pb.PhoneConfig.from_env(base).window_timeout == 1800.0
+        env = {**base, "OPENULTRON_PHONE_WINDOW_SECONDS": "600"}
+        assert pb.PhoneConfig.from_env(env).window_timeout == 600.0
+
+    def test_secrets_never_reach_the_phone(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            leak = (
+                "key sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 and "
+                "ghp_" + "a" * 36 + " and OPENAI_API_KEY=abcd1234efgh5678\n"
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkq\n"
+                "-----END RSA PRIVATE KEY-----\n"
+                f"bot {TOKEN} and 123456789:" + "A" * 35 + " done"
+            )
+            await win.push(done(leak))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            text = fake.sent()[0]
+            for secret in (
+                "sk-ant-api03",
+                "ghp_aaaa",
+                "abcd1234efgh5678",
+                "MIIEvQIBADANBgkq",
+                "SECRET-TOKEN-VALUE",
+                "123456789:AAAA",
+            ):
+                assert secret not in text, secret
+            assert "[REDACTED" in text and "OPENAI_API_KEY=[REDACTED]" in text
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_scrub_leaves_ordinary_text_alone(self):
+        text = "Fixed the token handling in auth.py; see the password policy docs."
+        assert pb.scrub(text) == text
+        assert pb.scrub("token: short") == "token: short"
+
+    def test_a_closed_window_ends_its_relay(self):
+        async def go():
+            bridge, fake = make()
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            win.closed = True
+            async with win.cond:
+                win.cond.notify_all()
+            await settle(bridge, fake, lambda: "w1" not in bridge.watchers)
+            await bridge.api.close()
 
     def test_the_phone_runs_sonnet_5_5_by_default(self, home, fake_claude):
         async def go():
