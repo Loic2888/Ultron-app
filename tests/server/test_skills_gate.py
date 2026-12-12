@@ -121,5 +121,87 @@ def test_as_a_script_and_in_the_window_settings(root):
     assert broken.returncode == 0 and broken.stdout == ""
     hooks = claude_routes.pr_gate_settings()["hooks"]["PreToolUse"]
     ours = [h for h in hooks if "skills_gate.py" in h["hooks"][0]["command"]]
-    assert ours and ours[0]["matcher"] == "Write|Edit|MultiEdit|NotebookEdit"
+    assert ours and ours[0]["matcher"] == "Write|Edit|MultiEdit|NotebookEdit|Bash"
     assert str(ms.skills_root()) in ours[0]["hooks"][0]["command"]
+
+
+def bash(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+class TestBash:
+    def test_commands_that_change_a_skill_ask(self, root):
+        folder = root / "tests" / "lancer"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("x")
+        target = folder / "SKILL.md"
+        for command in (
+            f"cp evil.md {target}",
+            f"mv evil.md {target}",
+            f"sed -i 's/x/y/' {target}",
+            f"echo hacked > {target}",
+            f"echo more >> {target}",
+            f"cat new | tee {target}",
+            f"python3 -c \"open('{target}','w').write('z')\"",
+            f"rm {target}",
+            f"cd {folder} && cp /tmp/e.md SKILL.md",
+            "cp evil.md ~/.openjarvis/memory/skills/tests/lancer/SKILL.md",
+            "echo x > $HOME/.openjarvis/memory/skills/tests/lancer/SKILL.md",
+            f"find {root} -name SKILL.md -delete",
+            f"find {root} -name SKILL.md -exec sed -i s/a/b/ {{}} +",
+            f"cat {target}; rm {target}",
+            f"cat {target} > /tmp/copy.md",
+        ):
+            assert asks(gate.decide(bash(command), root)), command
+
+    def test_plain_reads_and_unrelated_commands_go_through(self, root):
+        folder = root / "tests" / "lancer"
+        folder.mkdir(parents=True)
+        for command in (
+            f"cat {folder}/SKILL.md",
+            f"ls {root}",
+            f"grep -rn pytest {root}/tests",
+            f"head -20 {root}/INDEX.md",
+            f"find {root} -name SKILL.md",
+            "ls -la ~/.openjarvis/memory/skills",
+            "git status",
+            "cp a.txt b.txt",
+            "sed -i s/a/b/ src/app.py",
+            "echo hi > notes/out.txt",
+        ):
+            assert gate.decide(bash(command), root) is None, command
+        assert gate.decide({"tool_name": "Bash", "tool_input": "x"}, root) is None
+        assert gate.decide({"tool_name": "Bash"}, root) is None
+
+    def test_a_hook_that_cannot_read_its_input_still_asks_for_skills(self, root):
+        folder = root / "tests" / "lancer"
+        folder.mkdir(parents=True)
+        # broken JSON that still names the skills folder: ask, never fail open
+        broken = (
+            '{"tool_name": "Bash", "tool_input": {"command": "cp x '
+            + str(folder)
+            + "/SKILL.md"
+        )
+        run = subprocess.run(
+            [sys.executable, gate.__file__, str(root)],
+            input=broken,
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0
+        assert (
+            json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        )
+        # ... and broken input that has nothing to do with skills stays silent
+        quiet = subprocess.run(
+            [sys.executable, gate.__file__, str(root)],
+            input="{broken",
+            capture_output=True,
+            text=True,
+        )
+        assert quiet.returncode == 0 and quiet.stdout == ""
+
+    def test_the_window_settings_send_bash_to_the_hook(self):
+        hooks = claude_routes.pr_gate_settings()["hooks"]["PreToolUse"]
+        ours = [h for h in hooks if "skills_gate.py" in h["hooks"][0]["command"]]
+        assert "Bash" in ours[0]["matcher"].split("|")
