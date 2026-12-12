@@ -23,7 +23,7 @@ FRONTEND = "http://localhost:5173"
 LOCAL_HOST = "localhost:8010"
 
 FAKE = r"""#!{python}
-import json, os, sys
+import json, os, sys, time
 sys.stdout.reconfigure(line_buffering=True)
 def out(d): print(json.dumps(d), flush=True)
 # Record how we were started, for the tests.
@@ -39,6 +39,22 @@ for line in sys.stdin:
     text = msg["message"]["content"]
     out({{"type": "system", "subtype": "init",
           "session_id": "11111111-2222-3333-4444-555555555555"}})
+    if text == "bg":
+        # A sub-agent keeps running after the turn is over (real event shape).
+        out({{"type": "system", "subtype": "background_tasks_changed", "tasks": [
+            {{"task_id": "t1", "task_type": "local_agent",
+             "subagent_type": "gandalf", "description": "open the PR"}}]}})
+        out({{"type": "result", "subtype": "success", "is_error": False,
+              "result": "ok"}})
+        continue
+    if text == "tick":
+        # The turn is over but the process keeps talking for a while.
+        out({{"type": "result", "subtype": "success", "is_error": False,
+              "result": "ok"}})
+        for _ in range(12):
+            time.sleep(0.15)
+            out({{"type": "system", "subtype": "task_progress", "task_id": "t1"}})
+        continue
     if text.startswith("mem "):
         out({{"type": "control_request", "request_id": "m1", "request": {{
             "subtype": "can_use_tool", "tool_name": "Write",
@@ -616,6 +632,59 @@ class TestModeAndRestart:
         assert a.call("GET", f"/v1/claude/sessions/{sid}").json()["alive"] is False
         a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "two"})
         a.wait(sid, lambda evs: sum(e.get("type") == "result" for e in evs) == 2)
+
+    def test_window_with_background_work_is_kept_alive(
+        self, home, fake_claude, api, monkeypatch
+    ):
+        monkeypatch.setattr(cr, "IDLE_STOP_SECONDS", 0.3)
+        monkeypatch.setattr(cr, "BACKGROUND_STOP_SECONDS", 30.0)
+        a = api()
+        sid = _new(a, home)["id"]
+        a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "bg"})
+        a.wait(sid, _is_result)
+        time.sleep(1.2)  # four times the idle limit, with a sub-agent running
+        assert a.call("GET", f"/v1/claude/sessions/{sid}").json()["alive"] is True
+        assert not any(e.get("kind") == "idle_stopped" for e in a.events(sid))
+
+    def test_background_work_has_an_absolute_limit_and_is_reported(
+        self, home, fake_claude, api, monkeypatch
+    ):
+        monkeypatch.setattr(cr, "IDLE_STOP_SECONDS", 0.3)
+        monkeypatch.setattr(cr, "BACKGROUND_STOP_SECONDS", 0.8)
+        a = api()
+        sid = _new(a, home)["id"]
+        a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "bg"})
+        a.wait(sid, _is_result)
+        evs = a.wait(sid, lambda evs: any(e.get("kind") == "idle_stopped" for e in evs))
+        stopped = [e for e in evs if e.get("kind") == "idle_stopped"][0]
+        assert stopped["interrupted"] == ["gandalf: open the PR"]
+        assert a.call("GET", f"/v1/claude/sessions/{sid}").json()["alive"] is False
+        from openjarvis.server import journal
+
+        logs = [
+            r
+            for r in journal.read_logs()
+            if "interrompu" in r.get("message", "") and "gandalf" in r["message"]
+        ]
+        assert logs and logs[-1]["level"] == "warn"
+
+    def test_events_from_the_process_restart_the_idle_clock(
+        self, home, fake_claude, api, monkeypatch
+    ):
+        monkeypatch.setattr(cr, "IDLE_STOP_SECONDS", 0.5)
+        a = api()
+        sid = _new(a, home)["id"]
+        a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "tick"})
+        a.wait(sid, _is_result)
+        time.sleep(1.2)  # twice the idle limit, but progress events keep coming
+        assert a.call("GET", f"/v1/claude/sessions/{sid}").json()["alive"] is True
+        # Once it goes quiet, it is stopped as before (no sub-agent: no report).
+        evs = a.wait(
+            sid, lambda evs: any(e.get("kind") == "idle_stopped" for e in evs), 15
+        )
+        assert (
+            "interrupted" not in [e for e in evs if e.get("kind") == "idle_stopped"][0]
+        )
 
 
 @posix_only

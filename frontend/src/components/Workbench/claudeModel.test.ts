@@ -179,6 +179,18 @@ describe('turn state', () => {
     expect(m.items).toEqual([]);
   });
 
+  it('says nothing when an idle window is stopped without unfinished work', () => {
+    const m = run([ev({ type: 'jarvis', kind: 'idle_stopped' })]);
+    expect(m.items).toEqual([]);
+  });
+
+  it('warns when an idle stop cut background work short', () => {
+    const m = run([ev({ type: 'jarvis', kind: 'idle_stopped', interrupted: ['gandalf: open the PR'] })]);
+    const last = m.items[m.items.length - 1];
+    expect(last).toMatchObject({ kind: 'notice', level: 'error' });
+    expect(last.kind === 'notice' && last.text).toContain('gandalf: open the PR');
+  });
+
   it('remembers the conversation id and model', () => {
     const m = run([ev({ type: 'system', subtype: 'init', session_id: 'abc', model: 'claude-x' })]);
     expect(m.claudeSessionId).toBe('abc');
