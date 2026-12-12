@@ -172,6 +172,18 @@ describe('terminals survive a reload', () => {
     expect(new Set(all.map((t) => t.id)).size).toBe(3);
   });
 
+  it('never gives a new terminal the title of one that is still open', () => {
+    let s = withShells(); // Terminal 1, Terminal 2
+    s = addTerminal(s, A.path);
+    const third = s.sessions[A.path].terms[2];
+    s = setTerminalShell(s, A.path, third.id, '1'.repeat(32));
+    s = closeTerminal(s, A.path, s.sessions[A.path].terms[1].id); // Terminal 2 closed: 1 and 3 remain
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(back.sessions[A.path].terms.map((t) => t.title)).toEqual(['Terminal 1', 'Terminal 3']);
+    const next = addTerminal(back, A.path).sessions[A.path].terms.map((t) => t.title);
+    expect(next).toEqual(['Terminal 1', 'Terminal 3', 'Terminal 4']);
+  });
+
   it('a terminal that never got a shell is not remembered', () => {
     const s = addTerminal(two(), A.path);
     const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));

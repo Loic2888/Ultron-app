@@ -372,7 +372,8 @@ export function fromPersisted(raw: unknown): WorkspaceState {
           terms,
           activeTerm,
           claudeCounter: claudeCount,
-          termCounter: terms.length,
+          // numbered after the highest restored one ("Terminal 1" and "Terminal 3" -> next is 4)
+          termCounter: terms.reduce((n, t) => Math.max(n, Number(/^Terminal (\d+)$/.exec(t.title)?.[1] ?? 0)), terms.length),
           // With terminals back, do not open one more by itself.
           termsStarted: terms.length > 0,
         },
