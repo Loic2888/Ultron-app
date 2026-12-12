@@ -105,6 +105,22 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 | Fuite du jeton | Retiré de l'environnement des terminaux et de `claude` ; jamais écrit dans les journaux ; en cas de doute, `/revoke` auprès de @BotFather. |
 | Vol du téléphone | La suppression ne fait que déplacer à la corbeille (récupérable) ; `/revoke` coupe l'accès. |
 
+**Le robot est un relais, sans IA entre toi et Claude Code.** Ce que tu écris (ou dis en vocal) part
+tel quel dans la fenêtre Claude Code du **repo actif** ; sa réponse revient sur Telegram. Pas de
+modèle intermédiaire, donc pas de quota dépensé pour « transmettre ». Commandes :
+
+- `/repo <nom>` ou « passe sur X » / « va sur X » / « travaille sur X » : change de repo (la phrase
+  n'est prise pour un changement de repo que si X est **exactement** le nom d'un repo ; sinon c'est une
+  consigne normale). Plusieurs correspondances : des boutons. Au retour sur un repo, sa dernière réponse
+  et sa suite recommandée sont renvoyées. Un autre repo qui termine envoie **une seule ligne**.
+- `/repos` (repos ouverts et état de leur fenêtre), `/status`, `/stop` (interrompt la fenêtre active),
+  `/new` (le prochain message ouvre une nouvelle fenêtre).
+- `/ultron <demande>` : demande à l'assistant Ultron (ouvrir un projet, GitHub, mail…), avec ses
+  approbations par boutons. Rien n'est lancé sans cette commande.
+
+Le premier message d'un repo ouvre une fenêtre dans l'app (il faut un navigateur ouvert sur l'app) ;
+les suivants vont dans la même fenêtre. Le repo actif est gardé dans `~/.openjarvis/phone_state.json`.
+
 **Fenêtres Claude Code lancées depuis le téléphone** : quand tu demandes à Ultron de travailler
 sur un repo, il ouvre une fenêtre Claude Code dans l'app (il faut un navigateur ouvert sur
 l'app) et le robot te **renvoie la réponse de la fenêtre à la fin de chaque tour** : nom du
