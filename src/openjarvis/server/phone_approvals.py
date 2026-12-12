@@ -73,6 +73,29 @@ _NETWORK_SEND = re.compile(
     r"|\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b"
     r"|\bcargo\s+publish\b|\buv\s+publish\b"
 )
+# Code run inline by an interpreter or a nested shell: never just a button.
+_INLINE = re.compile(
+    r"(^|[\s;&|(`])(sh|bash|zsh|dash|ksh|fish)\s+(-\w*c\b|-c)"
+    r"|(^|[\s;&|(`])(eval|exec|source|xargs)(\s|$)"
+    r"|(^|[\s;&|(`])(python[\d.]*|node|deno|bun|perl|ruby|php|osascript)\s+"
+    r"(.*\s)?(-c|-e|--eval|-r|eval)(\s|$)"
+)
+# A deletion or a send written inside inline code.
+_INLINE_DANGER = re.compile(
+    r"\b(rm|rmdir|unlink|shred|rmtree|remove|removedirs|rimraf|rmSync|unlinkSync|"
+    r"rm_rf|delete|truncate)\b"
+)
+_INLINE_SEND = re.compile(
+    r"\b(urlopen|urllib|requests|httpx|socket|fetch|http\.request|https\.request|"
+    r"smtplib|LWP|Net::|open-uri|curl|wget)\b"
+)
+
+
+def _unquoted(command: str) -> str:
+    """The command without quotes or backslashes: ``"rm"`` and ``r\\m`` → ``rm``."""
+    return re.sub(r"[\"'\\]", "", command)
+
+
 # MCP tools of a window that only look (the screen's browser opens pages).
 _MCP_LOOKS = frozenset(
     {"browser_navigate", "browser_snapshot", "browser_take_screenshot"}
@@ -122,20 +145,27 @@ def _bash_risk(
     if not isinstance(command, str) or not command.strip():
         return BLOCKED, "no command"
     tokens = custom_rules.simple_tokens(command)
-    if _ROOT.search(command):
+    plain = _unquoted(command)
+    if _INLINE.search(command) or _INLINE.search(plain):
+        if _INLINE_DANGER.search(command) or _ROOT.search(plain):
+            return BLOCKED, "inline code that deletes or runs as another user"
+        if _INLINE_SEND.search(command):
+            return CONFIRM, "inline code that may send something outside"
+        return CONFIRM, "it runs inline code or a nested shell"
+    if _ROOT.search(command) or _ROOT.search(plain):
         return BLOCKED, "it runs as another user or writes raw disks"
-    if _SHELL_PIPE.search(command):
+    if _SHELL_PIPE.search(command) or _SHELL_PIPE.search(plain):
         return BLOCKED, "it pipes into a shell"
-    if _GIT_PUSH.search(command):
+    if _GIT_PUSH.search(command) or _GIT_PUSH.search(plain):
         if tokens is not None and custom_rules._safe_push(tokens):
             return CONFIRM, "it pushes to GitHub"
         return BLOCKED, (
             "git push only from the app unless it names a branch that is not "
             "protected, without force or delete"
         )
-    if _GIT_REWRITE.search(command):
+    if _GIT_REWRITE.search(command) or _GIT_REWRITE.search(plain):
         return BLOCKED, "it rewrites git history or deletes branches"
-    if _DELETE.search(command):
+    if _DELETE.search(command) or _DELETE.search(plain):
         listed = (
             rules is not None
             and tokens is not None
@@ -147,9 +177,9 @@ def _bash_risk(
         if not listed:
             return BLOCKED, "a deletion that is not in your list"
         return CONFIRM, "it deletes files"
-    if _GH_WRITE.search(command) or _NETWORK_SEND.search(command):
+    if any(r.search(t) for r in (_GH_WRITE, _NETWORK_SEND) for t in (command, plain)):
         return CONFIRM, "it sends something outside this machine"
-    if _OTHER_DESTRUCTIVE.search(command):
+    if _OTHER_DESTRUCTIVE.search(command) or _OTHER_DESTRUCTIVE.search(plain):
         return CONFIRM, "it moves, overwrites or stops something"
     return BUTTON, ""
 

@@ -121,8 +121,8 @@ app » et ne sert plus. Le code trie avant d'envoyer :
 
 | Demande | Sur Telegram |
 |---|---|
-| Écriture dans `.git`, `git push` vers main / forcé / sans branche nommée, réécriture d'historique, suppression absente de ta liste, `sudo`, `\| sh`, sortie du bac à sable | **Aucune carte.** Refusée d'office pour un tour lancé depuis le téléphone ; pour un tour tapé dans l'app, elle attend l'app. |
-| Destructif ou envoi vers l'extérieur (suppression listée, `mv`, `git push` sûr, `gh` qui écrit, `curl` qui envoie, `ssh`, outil MCP qui n'est pas une lecture, fichier hors du repo) | Bouton **Refuse** seulement ; pour accepter, taper le texte `confirm <code>` affiché. |
+| Écriture dans `.git`, `git push` vers main / forcé / sans branche nommée, réécriture d'historique, suppression absente de ta liste (y compris cachée par des guillemets, `bash -c` ou du code `python -c`), `sudo`, `\| sh`, sortie du bac à sable | **Aucune carte.** Refusée d'office pour un tour lancé depuis le téléphone ; pour un tour tapé dans l'app, elle attend l'app. |
+| Destructif ou envoi vers l'extérieur (suppression listée, `mv`, `git push` sûr, `gh` qui écrit, `curl` qui envoie, `ssh`, outil MCP qui n'est pas une lecture, fichier hors du repo, `bash -c` / `python -c` / `eval`) | Bouton **Refuse** seulement ; pour accepter, taper le texte `confirm <code>` affiché. |
 | Le reste (modification dans le repo, commande ordinaire) | **Accept / Refuse**. Pas de « tout accepter ». |
 
 Sans réponse, une approbation d'un tour lancé depuis le téléphone est **refusée au bout de
