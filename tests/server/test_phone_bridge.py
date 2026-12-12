@@ -2005,6 +2005,25 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_a_phone_window_gets_the_yes_button_and_it_reaches_that_window(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            await bridge.handle_update(msg("/repo ultron-app"))
+            await bridge.handle_update(msg("add a login page"))
+            assert bridge.active["chat"] == "k"
+            win = screen.windows[0]
+            await win.push(done("Login page added."))
+            await settle(bridge, fake, lambda: fake.last_card() is not None)
+            token = offer_token(fake)
+            await bridge.handle_update(press(f"s:{token}"))
+            sends = screen.named("send_prompt")
+            assert sends and sends[-1]["chat"] == "k"
+            assert sends[-1]["text"] == "Lance les tests"
+            await end(bridge)
+
+        asyncio.run(go())
+
     def test_a_busy_or_waiting_window_is_not_written_to(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()

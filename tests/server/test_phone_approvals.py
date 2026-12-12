@@ -385,6 +385,7 @@ class TestStop:
             await followed(bridge, win)
             await win.ask("r1", "Edit", {"file_path": f"{REPO}/a.py"})
             await settle(bridge, fake, lambda: cards(fake))
+            bridge.active = {"path": REPO, "name": "Ultron-app", "window": win}
             await bridge.handle_update(msg("/stop"))
             assert win.interrupted is True
             assert win.answers == [("r1", False, "Stopped from the phone.")]
