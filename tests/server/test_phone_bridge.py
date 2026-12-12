@@ -1674,6 +1674,75 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_repo_command_with_a_prompt_switches_and_starts_the_window(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(
+                msg('/repo ultron-app "regarde les tickets à faire"')
+            )
+            assert bridge.active["name"] == "ultron-app"
+            assert screen.named("new_claude_tab") == [
+                {"repo": "/r/ultron-app", "prompt": "regarde les tickets à faire"}
+            ]
+            assert any("Now on ultron-app" in t for t in fake.sent())
+            win = screen.windows[0]
+            await win.push(done("3 tickets."))
+            await settle(
+                bridge, fake, lambda: any("3 tickets." in t for t in fake.sent())
+            )
+            win.busy = False
+            # an already open window gets the next prompt, whatever the repo command says
+            await bridge.handle_update(msg("/repo ultron-app et ensuite les tests"))
+            assert win.sent == ["et ensuite les tests"]
+            assert len(screen.named("new_claude_tab")) == 1
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_repo_name_with_spaces_is_quoted(self, monkeypatch):
+        monkeypatch.setattr(
+            pb,
+            "find_repos",
+            lambda q: [{"path": "/r/app jalon", "name": "app jalon"}],
+        )
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo 'app jalon' fix the build"))
+            assert screen.named("new_claude_tab") == [
+                {"repo": "/r/app jalon", "prompt": "fix the build"}
+            ]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_an_ambiguous_repo_keeps_its_prompt_until_a_button_is_pressed(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo app run the tests"))  # two repos
+            assert screen.named("new_claude_tab") == []  # nothing sent yet
+            card = fake.last_card()
+            data = card["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
+            await bridge.handle_update(press(data))
+            assert bridge.active["name"] == "app-jalon"
+            assert screen.named("new_claude_tab") == [
+                {"repo": "/r/app-jalon", "prompt": "run the tests"}
+            ]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_repo_without_a_prompt_opens_no_window(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo lib"))
+            assert (
+                bridge.active["name"] == "lib" and screen.named("new_claude_tab") == []
+            )
+            await end(bridge)
+
+        asyncio.run(go())
+
     def test_a_partial_name_needs_the_repo_command(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()
@@ -1857,6 +1926,22 @@ class TestRepoHelpers:
             "travaille sur une nouvelle fonctionnalité de recherche avancée",
         ):
             assert parse(text) is None, text
+
+    def test_split_repo_command(self):
+        split = pb.phone_repos.split_repo_command
+        assert split("ultron-app") == ("ultron-app", "")
+        assert split('ultron-app "regarde les tickets"') == (
+            "ultron-app",
+            "regarde les tickets",
+        )
+        assert split("ultron-app regarde les tickets") == (
+            "ultron-app",
+            "regarde les tickets",
+        )
+        assert split("'app jalon' fix it") == ("app jalon", "fix it")
+        assert split('"app jalon" « fix it »') == ("app jalon", "fix it")
+        assert split("«app jalon»") == ("app jalon", "")
+        assert split("   ") == ("", "")
 
     def test_pick(self):
         found = [{"name": "ultron-app"}, {"name": "app-jalon"}, {"name": "App_Jalon2"}]

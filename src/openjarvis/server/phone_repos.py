@@ -24,6 +24,24 @@ MAX_NAME_WORDS = 4
 STATE_VERSION = 1
 
 
+_QUOTED_NAME = re.compile(r"""(?s)^\s*(?:"([^"]+)"|'([^']+)'|«([^»]+)»)\s*(.*)$""")
+_QUOTES = "\"'`«»“”"
+
+
+def split_repo_command(rest: str) -> tuple[str, str]:
+    """``/repo`` arguments: the repo name (quoted if it has spaces), then an optional
+    prompt for its Claude Code window. Quotes around the prompt are dropped."""
+    quoted = _QUOTED_NAME.match(rest)
+    if quoted:
+        name = next(g for g in quoted.groups()[:3] if g)
+        prompt = quoted.group(4)
+    else:
+        parts = rest.strip().split(None, 1)
+        name = parts[0] if parts else ""
+        prompt = parts[1] if len(parts) > 1 else ""
+    return name.strip(), prompt.strip().strip(_QUOTES).strip()
+
+
 def norm(name: str) -> str:
     """A repo name compared without case, spaces, dashes or underscores."""
     return re.sub(r"[\s_-]+", "", name.lower())

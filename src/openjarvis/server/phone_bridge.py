@@ -319,7 +319,8 @@ class PhoneBridge:
         self.active: Optional[dict[str, Any]] = None  # {"path", "name", "window"}
         self.state_path: Optional[Path] = None  # where the active repo is remembered
         self.last_relay: dict[str, dict[str, Any]] = {}  # repo path -> last answer
-        self.choices: dict[str, str] = {}  # token -> repo path (ambiguous name)
+        # token -> (repo path, prompt to send once chosen), for an ambiguous name
+        self.choices: dict[str, tuple[str, str]] = {}
         self.windows: dict[str, Any] = {}  # repo path -> its window
         self.model_in_use: Optional[str] = None  # what `claude` says it runs
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
@@ -475,7 +476,8 @@ class PhoneBridge:
         if command == "/repo":
             if not rest:
                 return await self.say(self._where())
-            return await self._switch(rest, explicit=True)
+            name, prompt = phone_repos.split_repo_command(rest)
+            return await self._switch(name, explicit=True, prompt=prompt)
         if command == "/repos":
             return await self._list_repos()
         if command == "/ultron":
@@ -600,8 +602,10 @@ class PhoneBridge:
         self.active["window"] = window
         return window
 
-    async def _switch(self, query: str, explicit: bool) -> bool:
-        """Make a repo the active one. False: not a repo change (an ordinary prompt)."""
+    async def _switch(self, query: str, explicit: bool, prompt: str = "") -> bool:
+        """Make a repo the active one (and send *prompt* to its window, if given).
+
+        False: not a repo change (an ordinary prompt)."""
         found = await asyncio.to_thread(find_repos, query)
         matches = phone_repos.pick(query, found, exact_only=not explicit)
         if not matches:
@@ -610,23 +614,27 @@ class PhoneBridge:
                 return True
             return False
         if len(matches) > 1:
-            await self._offer_repos(matches[:MAX_CHOICES])
+            await self._offer_repos(matches[:MAX_CHOICES], prompt)
             return True
-        await self._activate(matches[0]["path"], matches[0]["name"])
+        await self._activate(matches[0]["path"], matches[0]["name"], replay=not prompt)
+        if prompt:
+            await self._to_window(prompt)
         return True
 
-    async def _offer_repos(self, matches: list[dict[str, str]]) -> None:
+    async def _offer_repos(
+        self, matches: list[dict[str, str]], prompt: str = ""
+    ) -> None:
         rows = []
         for repo in matches:
             token = secrets.token_hex(4)
-            self.choices[token] = repo["path"]
+            self.choices[token] = (repo["path"], prompt)
             rows.append([{"text": repo["name"], "callback_data": f"r:{token}"}])
         if len(self.choices) > 50:
             for old in list(self.choices)[:-50]:
                 del self.choices[old]
         await self.api.send(self.cfg.owner_id, "Which repo?", rows)
 
-    async def _activate(self, path: str, name: str) -> None:
+    async def _activate(self, path: str, name: str, replay: bool = True) -> None:
         previous = self.active
         same = previous is not None and previous["path"] == path
         self.active = {
@@ -643,7 +651,7 @@ class PhoneBridge:
             except NoScreen:
                 note = " (the app is closed: open it before your first message)"
         await self.say(f"Now on {name}{note}.")
-        last = self.last_relay.get(path)
+        last = self.last_relay.get(path) if replay else None
         if last:  # back on a repo: its last answer and next step again
             token = last.get("token")
             buttons = None
@@ -1252,13 +1260,17 @@ class PhoneBridge:
         if verb in ("s", "x"):
             return await self._on_suggestion_button(cb, verb, token)
         if verb == "r":
-            repo = self.choices.pop(token, None)
-            if repo is None:
+            choice = self.choices.pop(token, None)
+            if choice is None:
                 return await self.api.answer_callback(
                     cb.get("id", ""), "This choice is no longer open."
                 )
+            repo, prompt = choice
             await self.api.answer_callback(cb.get("id", ""), "")
-            return await self._activate(repo, Path(repo).name)
+            await self._activate(repo, Path(repo).name, replay=not prompt)
+            if prompt:
+                await self._to_window(prompt)
+            return
         card = self.cards.get(token)
         if verb not in ("y", "n") or card is None:
             return await self.api.answer_callback(
