@@ -83,6 +83,12 @@ class FakeWindow:
         self.next_seq = 0
         self.events: list[dict] = []
         self.cond = asyncio.Condition()
+        self.busy = True
+        self.interrupted = False
+
+    async def interrupt(self):
+        self.interrupted = True
+        self.busy = False
 
     async def push(self, *events):
         async with self.cond:
@@ -603,6 +609,60 @@ class TestOwnerTasks:
             await bridge.api.close()
 
         asyncio.run(go())
+
+    def test_a_turn_started_from_the_phone_has_a_time_limit(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.15)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await settle(bridge, fake, lambda: win.interrupted)
+            await settle(bridge, fake, lambda: any("Stopped" in t for t in fake.sent()))
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_a_turn_typed_in_the_app_is_not_stopped_by_the_phone_limit(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.1)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(done("first"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            await win.push(USER)  # typed in the app: nobody called follow_window
+            await asyncio.sleep(0.4)
+            assert win.interrupted is False
+            assert not any("Stopped" in t for t in fake.sent())
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_limit_applies_even_if_the_relay_saw_the_message_first(self):
+        async def go():
+            bridge, fake = make(window_timeout=0.15)
+            win = FakeWindow()
+            await win.push(USER)
+            await bridge.follow_window(win, "/r/app")
+            await win.push(done("first"))
+            await settle(bridge, fake, lambda: len(fake.sent()) == 1)
+            await win.push(USER)  # the relay reads it before follow_window is called
+            await settle(bridge, fake, lambda: bridge.turns["w1"].seq == 2)
+            win.busy = True
+            await bridge.follow_window(win, "/r/app")
+            await settle(bridge, fake, lambda: win.interrupted)
+            await bridge.stop_relays()
+            await bridge.api.close()
+
+        asyncio.run(go())
+
+    def test_the_window_limit_can_be_set(self):
+        base = {"OPENULTRON_PHONE_BOT_TOKEN": "t", "OPENULTRON_PHONE_OWNER_ID": "77"}
+        assert pb.PhoneConfig.from_env(base).window_timeout == 1800.0
+        env = {**base, "OPENULTRON_PHONE_WINDOW_SECONDS": "600"}
+        assert pb.PhoneConfig.from_env(env).window_timeout == 600.0
 
     def test_a_closed_window_ends_its_relay(self):
         async def go():

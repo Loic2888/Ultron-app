@@ -114,7 +114,9 @@ sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : 
 même si sa session s'arrête.
 
 Réglages facultatifs (même fichier) : `OPENULTRON_PHONE_MAX_PER_HOUR`,
-`OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`.
+`OPENULTRON_PHONE_MAX_TEXT`, `OPENULTRON_PHONE_TURN_SECONDS`,
+`OPENULTRON_PHONE_WINDOW_SECONDS` (durée maximale d'un tour d'une fenêtre lancée depuis le
+téléphone, 30 min par défaut : au-delà, la fenêtre est interrompue et tu es prévenu).
 
 ### Ce que Telegram voit
 

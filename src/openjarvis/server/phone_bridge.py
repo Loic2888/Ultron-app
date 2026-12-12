@@ -90,6 +90,9 @@ class _Turn:
     texts: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     slow: Optional[asyncio.Task] = None
+    limit: Optional[asyncio.Task] = None  # stops a phone turn that runs too long
+    seq: int = -1  # seq of the user message that started the turn being followed
+    remote: set[int] = field(default_factory=set)  # user messages sent from the phone
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,7 @@ class PhoneConfig:
     five_hour_stop: float = 0.85  # refuse new tasks above this share of the 5 h window
     week_stop: float = 0.95
     turn_timeout: float = 900.0
+    window_timeout: float = 1800.0  # longest turn of a window started from the phone
     api_base: str = TELEGRAM_API
 
     @classmethod
@@ -134,6 +138,7 @@ class PhoneConfig:
             max_per_hour=int(number("MAX_PER_HOUR", 40)),
             max_text=int(number("MAX_TEXT", 2000)),
             turn_timeout=number("TURN_SECONDS", 900.0),
+            window_timeout=number("WINDOW_SECONDS", 1800.0),
         )
 
 
@@ -240,6 +245,7 @@ class PhoneBridge:
         self.sent_at: deque[float] = deque()
         self.usage: dict[str, Optional[float]] = {"five_hour": None, "seven_day": None}
         self.watchers: dict[str, asyncio.Task] = {}  # window id -> relay task
+        self.turns: dict[str, _Turn] = {}  # window id -> what its relay is following
         self.relay_at: deque[float] = deque()  # when each relay message was sent
         self.relay_notice_at: Optional[float] = None
         self.cards: dict[str, dict[str, Any]] = {}  # short token -> approval card
@@ -519,22 +525,49 @@ class PhoneBridge:
 
         Called when Ultron opens a window or sends it a prompt. One relay per window,
         independent of Ultron's own turn: it goes on if Ultron's session is stopped."""
+        cursor = window.next_seq
+        sent_seq = None
+        for event in reversed(window.events):  # the message just sent
+            if event.get("type") == "jarvis" and event.get("kind") == "user_message":
+                cursor = sent_seq = event["seq"]
+                break
         task = self.watchers.get(window.id)
         if task is not None and not task.done():
+            if sent_seq is not None:
+                self._mark_remote(window, self.turns[window.id], sent_seq)
             return
-        cursor = window.next_seq
-        for event in reversed(window.events):  # start at the message just sent
-            if event.get("type") == "jarvis" and event.get("kind") == "user_message":
-                cursor = event["seq"]
-                break
         name = Path(repo or window.cwd).name or str(repo)
+        turn = self.turns[window.id] = _Turn()
+        if sent_seq is not None:
+            turn.remote.add(sent_seq)
         self.watchers[window.id] = asyncio.create_task(
-            self._relay(window, name, cursor)
+            self._relay(window, name, cursor, turn)
         )
         journal.log("phone", f"Relais Telegram : fenêtre {name} suivie", repo=repo)
 
-    async def _relay(self, window, name: str, cursor: int) -> None:
-        turn = _Turn()
+    def _mark_remote(self, window, turn: _Turn, seq: int) -> None:
+        """This user message came from the phone: its turn gets the time limit."""
+        turn.remote.add(seq)
+        if turn.seq == seq and turn.limit is None:  # the relay already saw it
+            turn.limit = asyncio.create_task(self._window_limit(window, turn))
+
+    async def _window_limit(self, window, turn: _Turn) -> None:
+        try:
+            await asyncio.sleep(self.cfg.window_timeout)
+            if window.busy:
+                try:
+                    await window.interrupt()
+                except Exception:  # noqa: BLE001
+                    pass
+                name = Path(window.cwd).name
+                await self._say_safe(
+                    f"Stopped: {name} ran longer than "
+                    f"{round(self.cfg.window_timeout / 60)} minutes."
+                )
+        except asyncio.CancelledError:
+            pass
+
+    async def _relay(self, window, name: str, cursor: int, turn: _Turn) -> None:
         try:
             while not window.closed:
                 async with window.cond:
@@ -554,9 +587,11 @@ class PhoneBridge:
         except Exception:  # noqa: BLE001
             logger.exception("phone bridge: window relay failed")
         finally:
-            if turn.slow:
-                turn.slow.cancel()
+            for task in (turn.slow, turn.limit):
+                if task:
+                    task.cancel()
             self.watchers.pop(window.id, None)
+            self.turns.pop(window.id, None)
 
     async def _say_safe(self, text: str) -> None:
         """Send a relay message to the owner, within the hourly limit.
@@ -597,9 +632,14 @@ class PhoneBridge:
             if what == "user_message":
                 turn.texts.clear()
                 turn.files.clear()
-                if turn.slow:
-                    turn.slow.cancel()
+                turn.seq = event["seq"]
+                for task in (turn.slow, turn.limit):
+                    if task:
+                        task.cancel()
                 turn.slow = asyncio.create_task(self._still_working(name))
+                turn.limit = None
+                if turn.seq in turn.remote:
+                    turn.limit = asyncio.create_task(self._window_limit(window, turn))
             elif what == "approval":
                 tool = jarvis_policy.short_name(str(event.get("tool_name") or "?"))
                 await self._say_safe(
@@ -628,9 +668,10 @@ class PhoneBridge:
                         if rel not in turn.files:
                             turn.files.append(rel)
         elif kind == "result":
-            if turn.slow:
-                turn.slow.cancel()
-                turn.slow = None
+            for task in (turn.slow, turn.limit):
+                if task:
+                    task.cancel()
+            turn.slow = turn.limit = None
             await self._send_window_answer(name, event, turn)
             turn.texts.clear()
             turn.files.clear()
