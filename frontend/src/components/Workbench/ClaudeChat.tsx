@@ -1,9 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Loader2, Send, Square, TerminalSquare, X } from 'lucide-react';
+import { Check, FileText, Loader2, Paperclip, Send, Square, TerminalSquare, X } from 'lucide-react';
 
-import type { ChatKind, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
+import type { ChatKind, FileAttachment, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
+import { MAX_ATTACHMENTS, classify, textOrNull } from '../../lib/attachments';
 import { jarvisAsk, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { rememberFor, withRemembered } from './customRules';
@@ -40,6 +41,10 @@ export default function ClaudeChat({
   const scroller = useRef<HTMLDivElement | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [files, setFiles] = useState<FileAttachment[]>([]);
+  const [attachError, setAttachError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement | null>(null);
   const stick = useRef(true);
 
   useEffect(() => {
@@ -65,38 +70,72 @@ export default function ClaudeChat({
   const busy = model.busy;
   // Greyed prediction of the next prompt: Tab fills it in (the user still presses Enter).
   const suggestion = !jarvis && ready && !busy && model.approvals.length === 0 ? model.suggestion : '';
-  const canSend = ready && !busy && !chat.sending && (draft.trim().length > 0 || images.length > 0);
+  const canSend = ready && !busy && !chat.sending && (draft.trim().length > 0 || images.length > 0 || files.length > 0);
 
   const submit = async () => {
     const text = draft.trim();
     if (!canSend) return;
     const pics = images;
+    const docs = files;
     stick.current = true;
     setDraft('');
     setImages([]);
+    setFiles([]);
+    setAttachError('');
     try {
-      await send(chatKey, text, pics);
+      await send(chatKey, text, pics, docs);
     } catch {
-      setDraft(text); // give the text and pictures back so nothing is lost
+      setDraft(text); // give the text, pictures and files back so nothing is lost
       setImages(pics);
+      setFiles(docs);
     }
+  };
+
+  /** Adds pictures and text files (picker, drop, paste); what is refused is explained. */
+  const attach = async (list: File[]) => {
+    const problems: string[] = [];
+    let room = MAX_ATTACHMENTS - images.length - files.length;
+    for (const f of list) {
+      if (room <= 0) {
+        problems.push(`Only ${MAX_ATTACHMENTS} attachments per message.`);
+        break;
+      }
+      const verdict = classify(f);
+      if (verdict.kind === 'refused') {
+        problems.push(verdict.reason);
+        continue;
+      }
+      if (verdict.kind === 'image') {
+        const url = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(f);
+        });
+        if (!url) {
+          problems.push(`${f.name}: could not be read`);
+          continue;
+        }
+        setImages((cur) => [...cur, { media_type: f.type, data: url.slice(url.indexOf(',') + 1) }]);
+      } else {
+        const text = textOrNull(await f.text().catch(() => ''));
+        if (text === null || text === '') {
+          problems.push(`${f.name}: ${text === '' ? 'is empty' : 'is not a text file'}`);
+          continue;
+        }
+        setFiles((cur) => [...cur, { name: f.name, text }]);
+      }
+      room -= 1;
+    }
+    setAttachError(problems.join(' '));
   };
 
   /** Ctrl+V of a screenshot / image: attach it instead of pasting nothing. */
   const onPaste = (e: React.ClipboardEvent) => {
-    const files = Array.from(e.clipboardData.files).filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
-    if (!files.length) return;
+    const pasted = Array.from(e.clipboardData.files);
+    if (!pasted.length) return;
     e.preventDefault();
-    for (const f of files.slice(0, Math.max(0, 5 - images.length))) {
-      if (f.size > 5 * 1024 * 1024) continue; // the server refuses bigger pictures
-      const reader = new FileReader();
-      reader.onload = () => {
-        const url = String(reader.result);
-        const data = url.slice(url.indexOf(',') + 1);
-        setImages((cur) => (cur.length < 5 ? [...cur, { media_type: f.type, data }] : cur));
-      };
-      reader.readAsDataURL(f);
-    }
+    void attach(pasted);
   };
 
   const insert = (text: string) => {
@@ -187,12 +226,55 @@ export default function ClaudeChat({
 
       <form
         className="flex shrink-0 flex-col gap-1.5 p-2"
-        style={{ background: '#0a0c0e', borderTop: '1px solid #000' }}
+        style={{
+          background: '#0a0c0e',
+          borderTop: '1px solid #000',
+          ...(dragging ? { outline: '2px dashed var(--color-accent)', outlineOffset: -4 } : {}),
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
+        onDragOver={(e) => {
+          if (!ready || !e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          setDragging(false);
+          if (!ready || e.dataTransfer.files.length === 0) return;
+          e.preventDefault();
+          void attach(Array.from(e.dataTransfer.files));
+        }}
       >
+        {(files.length > 0 || attachError) && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {files.map((f, i) => (
+              <span
+                key={`${f.name}-${i}`}
+                className="metal-well inline-flex items-center gap-1 rounded-md px-2 py-1"
+                style={{ color: 'var(--color-text-secondary)' }}
+                title={`${f.text.length} characters`}
+              >
+                <FileText size={11} /> {f.name}
+                <button
+                  type="button"
+                  className="cursor-pointer"
+                  aria-label={`Remove ${f.name}`}
+                  onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+            {attachError && (
+              <span role="alert" style={{ color: 'var(--color-error)' }}>
+                {attachError}
+              </span>
+            )}
+          </div>
+        )}
         {images.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {images.map((img, i) => (
@@ -215,6 +297,18 @@ export default function ClaudeChat({
             ))}
           </div>
         )}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          data-testid="attach-input"
+          accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.yml,.yaml,.toml,.ts,.tsx,.js,.jsx,.py,.rs,.go,.java,.sh,.sql,.csv,.log,.diff,.patch,.xml,.html,.css"
+          onChange={(e) => {
+            void attach(Array.from(e.target.files ?? []));
+            e.target.value = '';
+          }}
+        />
         <textarea
           ref={input}
           className="metal-well w-full resize-none rounded-md px-3 py-2 text-sm"
@@ -263,6 +357,7 @@ export default function ClaudeChat({
             locked={model.approvals.length > 0}
             canSend={canSend}
             onInsert={insert}
+            onAttach={() => picker.current?.click()}
             onQuick={(command) => void send(chatKey, command)}
             onStop={() => void interrupt(chatKey)}
           />
@@ -287,6 +382,11 @@ const ItemView = memo(function ItemView({ item }: { item: Item }) {
         >
           {item.images?.map((src, i) => (
             <img key={i} src={src} alt="Attached" className="mb-2 max-h-60 rounded-md" />
+          ))}
+          {item.files?.map((f, i) => (
+            <div key={i} className="mb-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs" style={{ background: '#0a0c0e', color: 'var(--color-text-secondary)' }}>
+              <FileText size={12} /> {f.name}
+            </div>
           ))}
           {item.text}
         </div>
