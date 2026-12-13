@@ -1755,6 +1755,12 @@ class TestGenerateRecommendation:
 class FakeScreen:
     """The app's screen as the bridge sees it: it opens windows when asked."""
 
+    # the repos open in the app (what ``list_workspace`` answers)
+    OPEN = [
+        {"path": "/r/app", "name": "app", "claude_chats": [{"busy": True}]},
+        {"path": "/r/lib", "name": "lib", "claude_chats": []},
+    ]
+
     def __init__(self, app):
         self.app = app
         self.calls: list[tuple[str, dict]] = []
@@ -1788,14 +1794,7 @@ class FakeScreen:
             return {
                 "ok": True,
                 "result": {
-                    "repos": [
-                        {
-                            "path": "/r/app",
-                            "name": "app",
-                            "claude_chats": [{"busy": True}],
-                        },
-                        {"path": "/r/lib", "name": "lib", "claude_chats": []},
-                    ]
+                    "repos": list(self.OPEN),
                 },
             }
         return {"ok": True, "result": {"path": args.get("path")}}
@@ -1811,8 +1810,15 @@ REPOS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def no_folder_scan(monkeypatch):
+    """Never scan the real home folder for sub-folders."""
+    monkeypatch.setattr(pb, "find_folders", lambda q: [])
+
+
 @pytest.fixture()
 def repos(monkeypatch):
+    monkeypatch.setattr(FakeScreen, "OPEN", [])  # nothing open: the disk answers
     monkeypatch.setattr(
         pb, "find_repos", lambda q: [r for r in REPOS if q.lower() in r["name"]]
     )
@@ -1965,6 +1971,83 @@ class TestRelayMode:
             assert bridge.active["name"] == "ultron-app"
             await bridge.handle_update(msg("/repo zzz"))
             assert "No repo named" in fake.sent()[-1]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_repo_open_in_the_app_wins_over_the_disk(self, repos, monkeypatch):
+        monkeypatch.setattr(
+            FakeScreen,
+            "OPEN",
+            [{"path": "/w/Jalon-aj824/app-jalon", "name": "app-jalon"}],
+        )
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo app-jalon"))  # also on disk
+            assert bridge.active["path"] == "/w/Jalon-aj824/app-jalon"
+            assert "Now on app-jalon" in fake.sent()[-1]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_an_exact_repo_on_disk_beats_a_partial_open_one(self, repos, monkeypatch):
+        monkeypatch.setattr(
+            FakeScreen, "OPEN", [{"path": "/r/app-jalon", "name": "app-jalon"}]
+        )
+        monkeypatch.setattr(
+            pb, "find_repos", lambda q: [{"path": "/r/app", "name": "app"}]
+        )
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo app"))
+            assert bridge.active["path"] == "/r/app"
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_sub_folder_that_is_not_open_asks_which_one_to_open(
+        self, repos, monkeypatch
+    ):
+        folders = [
+            {"path": "/w/Jalon/app-jalon", "name": "app-jalon"},
+            {"path": "/w/Jalon-aj824/app-jalon", "name": "app-jalon"},
+        ]
+        monkeypatch.setattr(pb, "find_folders", lambda q: folders)
+        monkeypatch.setattr(pb, "find_repos", lambda q: [])
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo app-jalon run the tests"))
+            card = fake.last_card()
+            assert "not open" in card["text"]
+            labels = [
+                b["text"]
+                for row in card["reply_markup"]["inline_keyboard"]
+                for b in row
+            ]
+            assert labels == ["app-jalon (Jalon)", "app-jalon (Jalon-aj824)"]
+            assert screen.named("new_claude_tab") == []  # nothing sent yet
+            data = card["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
+            await bridge.handle_update(press(data))
+            assert screen.named("open_repo")[-1] == {"path": "/w/Jalon-aj824/app-jalon"}
+            assert screen.named("new_claude_tab") == [
+                {"repo": "/w/Jalon-aj824/app-jalon", "prompt": "run the tests"}
+            ]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_a_sentence_never_matches_a_plain_folder(self, repos, monkeypatch):
+        monkeypatch.setattr(
+            pb, "find_folders", lambda q: [{"path": "/w/docs", "name": "docs"}]
+        )
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("go to docs"))  # a prompt, not a switch
+            assert bridge.active is None or bridge.active["name"] != "docs"
             await end(bridge)
 
         asyncio.run(go())
@@ -2251,7 +2334,13 @@ class TestRelayMode:
 
         asyncio.run(go())
 
-    def test_repos_and_status(self, repos):
+    def test_repos_and_status(self, repos, monkeypatch):
+        monkeypatch.undo()  # back to the default open repos (app, lib)
+        monkeypatch.setattr(pb, "find_folders", lambda q: [])
+        monkeypatch.setattr(
+            pb, "find_repos", lambda q: [r for r in REPOS if q.lower() in r["name"]]
+        )
+
         async def go():
             bridge, fake, screen = relay_bridge()
             await bridge.handle_update(msg("/repo lib"))

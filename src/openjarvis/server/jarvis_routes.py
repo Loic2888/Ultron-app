@@ -21,6 +21,7 @@ import asyncio
 import hmac
 import itertools
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -274,6 +275,43 @@ def find_repos(query: str, home: Optional[Path] = None) -> list[dict[str, str]]:
                 continue
 
     walk(root, 0)
+    return found
+
+
+def find_folders(name: str, home: Optional[Path] = None) -> list[dict[str, str]]:
+    """Folders under $HOME named exactly *name* (case, spaces, dashes ignored), git
+    repository or not: a project often lives in a sub-folder of a repository."""
+
+    def squash(text: str) -> str:
+        return re.sub(r"[\s_-]+", "", text.lower())
+
+    wanted = squash(name)
+    root = (home or Path.home()).resolve()
+    found: list[dict[str, str]] = []
+    if not wanted:
+        return found
+
+    def walk(folder: Path, depth: int) -> None:
+        if len(found) >= FIND_MAX_RESULTS or depth > FIND_MAX_DEPTH:
+            return
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in _SKIP_DIRS or entry.name.startswith("."):
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if squash(entry.name) == wanted:
+                found.append({"path": entry.path, "name": entry.name})
+            else:
+                walk(Path(entry.path), depth + 1)
+
+    walk(root, 1)
     return found
 
 

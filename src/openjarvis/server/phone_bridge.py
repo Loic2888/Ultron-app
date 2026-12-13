@@ -77,7 +77,7 @@ from openjarvis.server.claude_routes import (
     make_session,
     manager_of,
 )
-from openjarvis.server.jarvis_routes import NoScreen, find_repos
+from openjarvis.server.jarvis_routes import NoScreen, find_folders, find_repos
 
 logger = logging.getLogger("openjarvis.phone")
 
@@ -840,33 +840,75 @@ class PhoneBridge:
         """Make a repo the active one (and send *prompt* to its window, if given).
 
         False: not a repo change (an ordinary prompt)."""
+        # Exact names win over partial ones; at each level, what is open in the app
+        # wins over the disk. Only /repo accepts a partial name or a plain folder.
+        opened = await self._open_repos()
         found = await asyncio.to_thread(find_repos, query)
-        matches = phone_repos.pick(query, found, exact_only=not explicit)
+        header = "Which repo?"
+        matches = phone_repos.pick(query, opened, exact_only=True)
+        if not matches:
+            matches = phone_repos.pick(query, found, exact_only=True)
+        if not matches and explicit:
+            # a project often sits inside a repository: any folder with that name
+            matches = await asyncio.to_thread(find_folders, query)
+            if len(matches) > 1:
+                header = f'"{query}" is not open in the app. Which one do I open?'
+        if not matches and explicit:
+            matches = phone_repos.pick(query, opened, exact_only=False)
+            if not matches:
+                matches = phone_repos.pick(query, found, exact_only=False)
         if not matches:
             if explicit:
                 await self.say(f'No repo named "{query}" under your home folder.')
                 return True
             return False
         if len(matches) > 1:
-            await self._offer_repos(matches[:MAX_CHOICES], prompt)
+            await self._offer_repos(matches[:MAX_CHOICES], prompt, header)
             return True
         await self._activate(matches[0]["path"], matches[0]["name"], replay=not prompt)
         if prompt:
             await self._to_window(prompt)
         return True
 
+    async def _open_repos(self) -> list[dict[str, str]]:
+        """The repos open in the app right now (none if no screen answers)."""
+        screen = getattr(self.app.state, "jarvis_bridge", None)
+        if screen is None:
+            return []
+        try:
+            outcome = await screen.call("list_workspace", {})
+        except NoScreen:
+            return []
+        except Exception:  # noqa: BLE001 - no answer: fall back to the disk
+            return []
+        repos = (
+            (outcome.get("result") or {}).get("repos") if outcome.get("ok") else None
+        )
+        return [
+            {"path": str(r["path"]), "name": str(r["name"])}
+            for r in repos or []
+            if isinstance(r, dict) and r.get("path") and r.get("name")
+        ]
+
     async def _offer_repos(
-        self, matches: list[dict[str, str]], prompt: str = ""
+        self,
+        matches: list[dict[str, str]],
+        prompt: str = "",
+        header: str = "Which repo?",
     ) -> None:
         rows = []
+        names = [repo["name"] for repo in matches]
         for repo in matches:
             token = secrets.token_hex(4)
             self.choices[token] = (repo["path"], prompt)
-            rows.append([{"text": repo["name"], "callback_data": f"r:{token}"}])
+            label = repo["name"]
+            if names.count(label) > 1:  # same name twice: tell them apart by the parent
+                label = f"{label} ({Path(repo['path']).parent.name})"
+            rows.append([{"text": label, "callback_data": f"r:{token}"}])
         if len(self.choices) > 50:
             for old in list(self.choices)[:-50]:
                 del self.choices[old]
-        await self.api.send(self.cfg.owner_id, "Which repo?", rows)
+        await self.api.send(self.cfg.owner_id, header, rows)
 
     async def _activate(self, path: str, name: str, replay: bool = True) -> None:
         previous = self.active
