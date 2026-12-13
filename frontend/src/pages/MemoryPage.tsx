@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, FileEdit, FileText, FolderOpen, Save, TriangleAlert } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileEdit, FileText, FolderOpen, Save, Sparkles, TriangleAlert } from 'lucide-react';
 
 import {
   TASK_PERIODS,
@@ -7,9 +7,13 @@ import {
   fetchMemory,
   fetchRepoMemories,
   fetchRepoMemoryFile,
+  fetchSkill,
+  fetchSkills,
   formatStamp,
   repoName,
   saveGeneralRules,
+  skillAuthor,
+  type SkillCategory,
   type MemoryItem,
   type RepoMemory,
 } from '../lib/journalApi';
@@ -231,6 +235,122 @@ function RepoFolders() {
   );
 }
 
+/** Skills made by the Claude Code windows and the agents, one folder per category. */
+function Skills() {
+  const [cats, setCats] = useState<SkillCategory[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [picked, setPicked] = useState<{ category: string; skill: string } | null>(null);
+  const [text, setText] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const got = await fetchSkills();
+        if (!alive) return;
+        setCats(got.categories);
+        setError(null);
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : String(e));
+      }
+    };
+    void load();
+    const t = setInterval(() => void load(), 5000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!picked) {
+      setText(null);
+      return;
+    }
+    let alive = true;
+    fetchSkill(picked.category, picked.skill)
+      .then((t) => alive && setText(t))
+      .catch(() => alive && setText(null));
+    return () => {
+      alive = false;
+    };
+  }, [picked]);
+
+  if (error) {
+    return (
+      <div className="text-center py-12" style={{ color: 'var(--color-error)' }}>
+        {error}
+      </div>
+    );
+  }
+  const total = cats.reduce((n, c) => n + c.skills.length, 0);
+  const current = picked ? cats.find((c) => c.category === picked.category)?.skills.find((s) => s.name === picked.skill) : undefined;
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+        {total === 0
+          ? 'No skill yet. A window or an agent that does something new creates one here, sorted by category.'
+          : `${total} skill${total > 1 ? 's' : ''}. A window opens the index, picks one category, then reads only the skill it needs.`}
+      </p>
+      <div className="flex flex-col gap-1">
+        {cats.map((c) => {
+          const isOpen = open[c.category] ?? c.skills.length > 0;
+          return (
+            <div key={c.category}>
+              <button
+                className="w-full flex items-center gap-1.5 px-2 py-1 text-sm cursor-pointer text-left"
+                style={{ color: 'var(--color-text)' }}
+                onClick={() => setOpen((o) => ({ ...o, [c.category]: !isOpen }))}
+              >
+                {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <FolderOpen size={14} />
+                {c.category}
+                <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+                  {c.skills.length}
+                </span>
+              </button>
+              {isOpen &&
+                c.skills.map((s) => {
+                  const active = picked?.category === c.category && picked.skill === s.name;
+                  return (
+                    <button
+                      key={s.name}
+                      className="w-full flex items-start gap-1.5 pl-8 pr-2 py-1 text-xs cursor-pointer text-left rounded-md"
+                      style={{ background: active ? 'var(--color-bg-secondary)' : 'transparent', color: 'var(--color-text-secondary)' }}
+                      onClick={() => setPicked({ category: c.category, skill: s.name })}
+                    >
+                      <Sparkles size={12} className="mt-0.5 shrink-0" />
+                      <span>
+                        <span style={{ color: 'var(--color-text)' }}>{s.name}</span>
+                        {s.description ? ` — ${s.description}` : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          );
+        })}
+      </div>
+      {picked && (
+        <>
+          <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+            {picked.category}/{picked.skill}
+            {current ? ` · by ${skillAuthor(current.created_by)}` : ''}
+            {current?.created_at ? ` · ${current.created_at}` : current?.modified ? ` · ${formatStamp(current.modified)}` : ''}
+          </div>
+          <pre
+            className="rounded-xl p-4 text-xs whitespace-pre-wrap break-words"
+            style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', minHeight: 120 }}
+          >
+            {text ?? 'Empty or unreadable.'}
+          </pre>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Short summary of every task done by the Claude Code windows, grouped by repo. */
 function TaskHistory() {
   const [items, setItems] = useState<MemoryItem[]>([]);
@@ -366,7 +486,7 @@ function TaskHistory() {
 
 /** Memory: the notes each repo keeps, and the history of what the windows did. */
 export function MemoryPage() {
-  const [tab, setTab] = useState<'general' | 'folders' | 'history'>('general');
+  const [tab, setTab] = useState<'general' | 'folders' | 'skills' | 'history'>('general');
   const tabStyle = (active: boolean) => ({
     color: active ? 'var(--color-text)' : 'var(--color-text-tertiary)',
     borderBottom: `2px solid ${active ? 'var(--color-accent)' : 'transparent'}`,
@@ -389,13 +509,16 @@ export function MemoryPage() {
             <button className="pb-1 cursor-pointer" style={tabStyle(tab === 'folders')} onClick={() => setTab('folders')}>
               Repo folders
             </button>
+            <button className="pb-1 cursor-pointer" style={tabStyle(tab === 'skills')} onClick={() => setTab('skills')}>
+              Skills
+            </button>
             <button className="pb-1 cursor-pointer" style={tabStyle(tab === 'history')} onClick={() => setTab('history')}>
               Task history
             </button>
           </div>
         </header>
         <div className="flex-1 overflow-y-auto pr-1 flex flex-col">
-          {tab === 'general' ? <GeneralRules /> : tab === 'folders' ? <RepoFolders /> : <TaskHistory />}
+          {tab === 'general' ? <GeneralRules /> : tab === 'folders' ? <RepoFolders /> : tab === 'skills' ? <Skills /> : <TaskHistory />}
         </div>
       </div>
     </div>

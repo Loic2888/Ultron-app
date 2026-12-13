@@ -55,6 +55,7 @@ from openjarvis.server import (
     custom_rules,
     jarvis_policy,
     journal,
+    memory_skills,
     repo_memory,
 )
 from openjarvis.server.terminal_routes import terminal_env
@@ -157,9 +158,9 @@ def with_files(text: str, files: list[dict[str, str]]) -> str:
     return "\n\n".join(parts)
 
 
-def _hook_command(name: str) -> str:
+def _hook_command(name: str, *args: str) -> str:
     script = Path(__file__).resolve().parent / "hooks" / name
-    return " ".join(shlex.quote(part) for part in (sys.executable, str(script)))
+    return " ".join(shlex.quote(part) for part in (sys.executable, str(script), *args))
 
 
 def pr_gate_settings() -> dict[str, Any]:
@@ -171,11 +172,15 @@ def pr_gate_settings() -> dict[str, Any]:
     """
 
     def entry(
-        name: str, matcher: str | None = None, timeout: int = 10
+        name: str, matcher: str | None = None, timeout: int = 10, args: tuple = ()
     ) -> dict[str, Any]:
         item: dict[str, Any] = {
             "hooks": [
-                {"type": "command", "command": _hook_command(name), "timeout": timeout}
+                {
+                    "type": "command",
+                    "command": _hook_command(name, *args),
+                    "timeout": timeout,
+                }
             ]
         }
         if matcher is not None:
@@ -189,6 +194,13 @@ def pr_gate_settings() -> dict[str, Any]:
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
                 entry("browser_gate.py", "mcp__playwright__.*"),
+                # A skill that exists is never changed without Accept / Refuse, in any
+                # permission mode (`claude` would let some modes edit it alone).
+                entry(
+                    "skills_gate.py",
+                    "Write|Edit|MultiEdit|NotebookEdit",
+                    args=(str(memory_skills.skills_root()),),
+                ),
             ],
             "PostToolUse": [entry(limits)],
             "SubagentStart": [entry(limits)],
@@ -493,7 +505,7 @@ class Session:
         if self.kind == "code":
             # `claude` keeps only the LAST --append-system-prompt: one option only.
             # The general rules (every repo) come first, then this repo's memory.
-            parts = [repo_memory.general_prompt()]
+            parts = [repo_memory.general_prompt(), memory_skills.prompt()]
             if self.memory_dir is not None:
                 parts.append(repo_memory.prompt_for(self.memory_dir))
             cmd += ["--append-system-prompt", "\n\n".join(parts)]
@@ -504,6 +516,9 @@ class Session:
                 # Where the specialist agents keep their own notes.
                 "--add-dir",
                 str(repo_memory.agents_memory_root()),
+                # The skills made by the windows and the agents, sorted by category.
+                "--add-dir",
+                str(memory_skills.skills_root()),
             ]
         if self.model:
             cmd += ["--model", self.model]
@@ -625,6 +640,7 @@ class Session:
                         repo_memory.agents_memory_root(),
                         repo_memory.AGENT_SUFFIXES,
                     )
+                    or memory_skills.allows(req.get("tool_name"), req.get("input"))
                 ):
                     # Its own repo's memory notes, and the specialist agents'
                     # notes: the only things it may touch without asking.
@@ -632,6 +648,10 @@ class Session:
                         rid,
                         {"behavior": "allow", "updatedInput": req.get("input") or {}},
                     )
+                    if req.get("tool_name") == "Write":
+                        memory_skills.note_created(
+                            str((req.get("input") or {}).get("file_path") or "")
+                        )
                     if req.get("tool_name") != "Read":
                         journal.log(
                             "memory",
@@ -716,6 +736,7 @@ class Session:
                     and not repo_memory.is_inside(
                         path, repo_memory.agents_memory_root()
                     )
+                    and not repo_memory.is_inside(path, memory_skills.skills_root())
                     and self._relative(path) not in turn["files"]
                 ):
                     turn["files"].append(self._relative(path))
@@ -1041,6 +1062,7 @@ async def make_session(
         try:
             session.memory_dir = repo_memory.ensure_repo_memory(cwd)
             repo_memory.agents_memory_root().mkdir(parents=True, exist_ok=True)
+            memory_skills.ensure_skills()
         except OSError:
             session.memory_dir = None  # no memory this time; the chat still works
     if resume:

@@ -102,6 +102,31 @@ export const fetchRepoMemoryFile = (slug: string, name: string) =>
     `/v1/memory/repos/${encodeURIComponent(slug)}/files/${name.split('/').map(encodeURIComponent).join('/')}`,
   ).then((r) => r.text);
 
+export interface SkillInfo {
+  name: string;
+  description: string;
+  created_by: string;
+  created_at: string;
+  modified: number;
+}
+
+export interface SkillCategory {
+  category: string;
+  skills: SkillInfo[];
+}
+
+/** Skills made by the windows and the agents, sorted by category. */
+export const fetchSkills = () =>
+  call<{ categories: SkillCategory[]; dir: string }>('/v1/memory/skills');
+
+export const fetchSkill = (category: string, skill: string) =>
+  call<{ text: string }>(
+    `/v1/memory/skills/${encodeURIComponent(category)}/${encodeURIComponent(skill)}`,
+  ).then((r) => r.text);
+
+/** Who made a skill, in words: "window", an agent's name, or unknown. */
+export const skillAuthor = (by: string) => (by === 'window' ? 'a Claude Code window' : by ? `the ${by} agent` : 'unknown');
+
 /** The rules shared by every repo (put in every Claude Code window's prompt). */
 export const fetchGeneralRules = () =>
   call<{ text: string; max_bytes: number }>('/v1/memory/general');
