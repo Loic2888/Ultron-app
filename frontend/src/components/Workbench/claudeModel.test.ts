@@ -142,6 +142,18 @@ describe('tool calls', () => {
   });
 });
 
+describe('attached files', () => {
+  it('shows the names and sizes of the files, never their content', () => {
+    const m = reduceEvent(
+      emptyChat(),
+      ev({ type: 'jarvis', kind: 'user_message', text: 'read', files: [{ name: 'a.md', size: 12 }, { size: 3 }, null] }),
+    );
+    expect(m.items[0]).toMatchObject({ kind: 'user', text: 'read', files: [{ name: 'a.md', size: 12 }] });
+    const none = reduceEvent(emptyChat(), ev({ type: 'jarvis', kind: 'user_message', text: 'hi' }));
+    expect(none.items[0]).toMatchObject({ kind: 'user', files: undefined });
+  });
+});
+
 describe('turn state', () => {
   it('is busy from the user message to the result', () => {
     let m = reduceEvent(emptyChat(), ev({ type: 'jarvis', kind: 'user_message', text: 'hi' }));

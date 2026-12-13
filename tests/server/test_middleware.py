@@ -128,6 +128,12 @@ class TestSpeechHeaders:
         csp = SECURITY_HEADERS["Content-Security-Policy"]
         assert "media-src 'self' blob:" in csp
 
+    def test_csp_shows_attached_pictures_but_no_remote_ones(self):
+        """Chat pictures are data URLs; nothing may load from another site."""
+        csp = SECURITY_HEADERS["Content-Security-Policy"]
+        assert "img-src 'self' data: blob:" in csp
+        assert "http" not in csp
+
     def test_microphone_allowed_for_same_origin(self):
         """An empty allowlist would block the chat UI's own voice input."""
         policy = SECURITY_HEADERS["Permissions-Policy"]
