@@ -1,0 +1,3 @@
+# Les scripts Windows exigent des fins de ligne CRLF (cmd.exe lit mal les labels en LF).
+*.cmd text eol=crlf
+*.bat text eol=crlf
