@@ -568,6 +568,8 @@ class TestSessions:
         assert text.endswith("</attached_file>") and "&lt;" in text
         assert cr._file_name('..\\x<y>"z.md') == "xyz.md"
         assert cr._file_name("") == "file"
+        assert cr._file_name("a\u202etxt.exe") == "atxt.exe"
+        assert cr._file_name("\u2066x\u2069\u200e\u200f.md") == "x.md"
         assert len(cr._file_name("a" * 500)) == 120
 
     def test_second_message_while_busy_is_refused(self, home, fake_claude, api):

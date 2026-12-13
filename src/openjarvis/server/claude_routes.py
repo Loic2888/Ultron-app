@@ -112,7 +112,10 @@ def find_claude() -> Optional[str]:
 def _file_name(name: str) -> str:
     """A file name safe to show and to put in a tag (base name, no control chars)."""
     base = name.replace("\\", "/").split("/")[-1]
-    base = re.sub(r"[\x00-\x1f\x7f<>\"]", "", base).strip()
+    # Direction marks too: `a\u202etxt.exe` would show reversed, hiding the extension.
+    base = re.sub(
+        r"[\x00-\x1f\x7f<>\"\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", base
+    ).strip()
     return base[:120] or "file"
 
 
