@@ -171,3 +171,21 @@ def test_routes_need_the_token_and_serve_the_tree(root, tmp_path):
         client.get("/v1/memory/skills/search?category=../x", headers=good).status_code
         == 400
     )
+
+
+def test_the_rule_is_in_the_seed_and_in_the_skills_prompt(tmp_path, monkeypatch):
+    from openjarvis.server import repo_memory
+
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    seeded = repo_memory.read_general_rules()  # a new installation writes the seed
+    assert "crée un skill" in seeded and "Accepter/Refuser" in seeded
+    text = ms.prompt()
+    assert "QUAND créer" in text and "correction ponctuelle" in text
+    assert "PROPOSE de" in text and "refusé, rien ne change" in text
+    assert "crée un skill" in ms.RULE_TEXT
+
+
+def test_improving_a_skill_always_asks(root):
+    file = make_skill(root)
+    assert not ms.allows("Edit", {"file_path": str(file)})  # refused => no change
+    assert not ms.allows("Write", {"file_path": str(file)})

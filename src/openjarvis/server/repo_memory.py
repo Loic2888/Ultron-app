@@ -69,6 +69,9 @@ GENERAL_SEED = (
     "# Règles générales\n\n"
     "Valables pour tous les repos, dans toutes les fenêtres Claude Code.\n"
     "Une règle par ligne, courte et impérative.\n\n"
+    "Quand tu fais quelque chose de nouveau qui marche et qui se refera, crée un "
+    "skill (dossier des skills, bonne catégorie) ; si tu retravailles un skill "
+    "utilisé, propose de l'améliorer (Accepter/Refuser).\n"
 )
 
 
