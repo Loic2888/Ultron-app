@@ -146,8 +146,14 @@ describe('using a chat', () => {
 
   it('sends a message', async () => {
     await useClaude.getState().send('k1', 'hi');
-    expect(m.sendMessage).toHaveBeenCalledWith('s1', 'hi', undefined);
+    expect(m.sendMessage).toHaveBeenCalledWith('s1', 'hi', undefined, undefined);
     expect(useClaude.getState().chats.k1.sending).toBe(false);
+  });
+
+  it('sends attached files with the message', async () => {
+    const files = [{ name: 'a.md', text: '# a' }];
+    await useClaude.getState().send('k1', 'see this', undefined, files);
+    expect(m.sendMessage).toHaveBeenCalledWith('s1', 'see this', undefined, files);
   });
 
   it('keeps the error and rethrows when sending fails', async () => {
