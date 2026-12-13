@@ -192,29 +192,48 @@ async def _window_job(bridge: Bridge, prompt: str) -> dict[str, Any]:
     return done
 
 
-async def _follow_on_phone(request: Request, session: Any, outcome: dict) -> None:
-    """When the phone's Ultron starts work in a window, send its answers to the phone.
+async def follow_on_phone(app: Any, outcome: dict) -> None:
+    """Send the answers of the window a screen command used to the owner's phone.
 
-    Only for the Ultron session of the Telegram robot, never for the app's own panel."""
-    phone = getattr(request.app.state, "phone_bridge", None)
+    Callers check first that the command came from the phone (the Telegram robot's
+    Ultron session, or the robot's own "Yes" button), never from the app's panel."""
+    phone = getattr(app.state, "phone_bridge", None)
     result = outcome.get("result") if outcome.get("ok") else None
-    if phone is None or getattr(phone, "session", None) is not session:
+    if phone is None:
         return
     if not isinstance(result, dict) or not result.get("session"):
         return
-    mgr = getattr(request.app.state, "claude_manager", None)
+    mgr = getattr(app.state, "claude_manager", None)
     window = mgr.sessions.get(str(result["session"])) if mgr else None
     if window is None or window.kind != "code" or window.closed:
         return
     if result.get("prompt_sent") is False:
         return  # a window opened without a message: nothing to follow yet
     await phone.follow_window(
-        window, str(result.get("repo") or window.cwd), str(result.get("title") or "")
+        window,
+        str(result.get("repo") or window.cwd),
+        str(result.get("title") or ""),
+        chat=str(result.get("chat") or ""),
     )
     result["relay"] = (
         "Its answers are sent to the owner's phone automatically: do not copy "
         "them, just say the window is working."
     )
+
+
+async def screen_call(
+    app: Any, name: str, args: dict[str, Any], timeout: float = SCREEN_TIMEOUT
+) -> dict[str, Any]:
+    """Run one screen tool through the browser bridge (raises ``NoScreen``).
+
+    The single path of ``send_prompt`` & co: Ultron's tool calls and the phone's
+    "Yes" button both go through here, so the screen applies the same checks
+    (chat ready, not busy, no approval waiting)."""
+    bridge = getattr(app.state, "jarvis_bridge", None)
+    if bridge is None:
+        bridge = Bridge()
+        app.state.jarvis_bridge = bridge
+    return await bridge.call(name, args, timeout=timeout)
 
 
 def _bridge(request: Request) -> Bridge:
@@ -479,11 +498,13 @@ def create_jarvis_router() -> APIRouter:
                 wait = 0.0
                 if name == "read_chat":
                     wait = min(120.0, max(0.0, float(args.get("wait_seconds") or 0)))
-                outcome = await _bridge(request).call(
-                    name, args, timeout=SCREEN_TIMEOUT + wait
+                outcome = await screen_call(
+                    request.app, name, args, timeout=SCREEN_TIMEOUT + wait
                 )
-                if name in ("new_claude_tab", "send_prompt"):
-                    await _follow_on_phone(request, session, outcome)
+                phone = getattr(request.app.state, "phone_bridge", None)
+                from_phone = phone is not None and phone.session is session
+                if from_phone and name in ("new_claude_tab", "send_prompt"):
+                    await follow_on_phone(request.app, outcome)
                 return outcome
             if name == "find_repos":
                 return {"ok": True, "result": find_repos(str(args.get("query", "")))}

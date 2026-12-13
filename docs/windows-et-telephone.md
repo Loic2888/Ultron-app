@@ -100,9 +100,27 @@ soit ouverte sur le PC ; sinon Jarvis répond qu'aucun écran n'est ouvert.
 | Quelqu'un d'autre écrit au robot | Seuls l'expéditeur **et** la conversation privée portant ton identifiant sont traités ; tout le reste est ignoré **sans réponse**. |
 | Ordre ancien exécuté plus tard | À chaque démarrage, les messages reçus pendant que le serveur était éteint sont **jetés**. |
 | Abus ou boucle | 40 messages par heure, 2000 caractères par message, une tâche qui dépasse 15 minutes est interrompue. |
-| Abonnement vidé à distance | Les nouvelles tâches sont refusées quand la fenêtre de 5 h dépasse 85 % ou la semaine 95 %. |
+| Abonnement vidé à distance | Les nouvelles tâches sont refusées quand la fenêtre de 5 h dépasse 85 % ou la semaine 95 %. Le chiffre vient du robot lui-même (Ultron, suite recommandée, `rate_limit_event` des fenêtres suivies) **et** de celui que l'app a enregistré (`usage.json` : toutes ses fenêtres et sa sonde) ; un chiffre de plus de 10 minutes est ignoré (le prochain évènement le rafraîchit, sinon un chiffre élevé vu une fois bloquerait tout). |
 | Fuite du jeton | Retiré de l'environnement des terminaux et de `claude` ; jamais écrit dans les journaux ; en cas de doute, `/revoke` auprès de @BotFather. |
 | Vol du téléphone | La suppression ne fait que déplacer à la corbeille (récupérable) ; `/revoke` coupe l'accès. |
+
+**Le robot est un relais, sans IA entre toi et Claude Code.** Ce que tu écris (ou dis en vocal) part
+tel quel dans la fenêtre Claude Code du **repo actif** ; sa réponse revient sur Telegram. Pas de
+modèle intermédiaire, donc pas de quota dépensé pour « transmettre ». Commandes :
+
+- `/repo <nom> "consigne"` : change de repo **et** envoie la consigne à sa fenêtre en un seul message
+  (guillemets autour du nom s'il contient des espaces : `/repo 'app jalon' corrige le build`).
+- `/repo <nom>` seul ou « passe sur X » / « va sur X » / « travaille sur X » : change de repo (la phrase
+  n'est prise pour un changement de repo que si X est **exactement** le nom d'un repo ; sinon c'est une
+  consigne normale). Plusieurs correspondances : des boutons. Au retour sur un repo, sa dernière réponse
+  et sa suite recommandée sont renvoyées. Un autre repo qui termine envoie **une seule ligne**.
+- `/repos` (repos ouverts et état de leur fenêtre), `/status`, `/stop` (interrompt la fenêtre active),
+  `/new` (le prochain message ouvre une nouvelle fenêtre).
+- `/ultron <demande>` : demande à l'assistant Ultron (ouvrir un projet, GitHub, mail…), avec ses
+  approbations par boutons. Rien n'est lancé sans cette commande.
+
+Le premier message d'un repo ouvre une fenêtre dans l'app (il faut un navigateur ouvert sur l'app) ;
+les suivants vont dans la même fenêtre. Le repo actif est gardé dans `~/.openjarvis/phone_state.json`.
 
 **Fenêtres Claude Code lancées depuis le téléphone** : quand tu demandes à Ultron de travailler
 sur un repo, il ouvre une fenêtre Claude Code dans l'app (il faut un navigateur ouvert sur
@@ -111,6 +129,20 @@ repo, texte, fichiers modifiés. Une ligne « travaille encore » après 2 minut
 fenêtre attend une approbation (voir ci-dessous). Les réponses trop longues
 sont raccourcies (la suite est dans l'app). Le relais ne dépend pas d'Ultron : il continue
 même si sa session s'arrête.
+
+**Suite recommandée** : chaque réponse relayée se termine par « ➡️ Suite recommandée : … ».
+Elle vient de la suggestion de `claude` lui-même (`prompt_suggestion`, attendue 8 s après la
+fin du tour) ; à défaut (toujours au 1er message), le modèle du téléphone en écrit une d'une à
+trois lignes à partir de la réponse, des fichiers modifiés et de l'état du repo (branche,
+`git status`) : une petite requête `claude` sur l'abonnement, sans outil, jamais lancée
+au-delà de 85 % (5 h) / 95 % (7 j). Le bouton **« Oui, fais-le »** (ou répondre « oui »
+juste après) envoie la suggestion à **la même fenêtre**, par le même chemin que l'outil
+`send_prompt` d'Ultron (mêmes vérifications de l'écran, mêmes plafonds) ; « Autre chose »
+l'écarte. Pas de bouton quand la suggestion parle de supprimer, pousser, fusionner, créer un
+repo, envoyer un mail ou déployer : demande-la à Ultron, elle passera par ton approbation. Pas
+de recommandation quand la fenêtre a échoué, a été interrompue ou attend une approbation : la
+ligne dit ce qui bloque. Une suggestion expire après 30 min ou dès qu'un autre message part
+vers la fenêtre.
 
 **Approbations des fenêtres depuis Telegram** (`phone_approvals.py`) : quand une fenêtre suivie
 demande une permission, tu reçois une carte (repo, outil, fichier et modification, ou commande
