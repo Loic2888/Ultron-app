@@ -153,7 +153,7 @@ def pr_gate_settings() -> dict[str, Any]:
                 # permission mode (`claude` would let some modes edit it alone).
                 entry(
                     "skills_gate.py",
-                    "Write|Edit|MultiEdit|NotebookEdit|Bash",
+                    "Write|Edit|MultiEdit|NotebookEdit",
                     args=(str(memory_skills.skills_root()),),
                 ),
             ],
