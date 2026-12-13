@@ -194,7 +194,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    modifié). Chaque repo a ses onglets et ses terminaux ; le workbench reste
    monté quand on change de page (`PersistentWorkbench` dans `App.tsx`).
    Monaco est embarqué (jamais le CDN du wrapper) et chargé à la demande.
-   Limites : terminaux non conservés après rechargement de la page ; fichiers
+   **Terminaux conservés après un rechargement** (#41) : chaque onglet terminal mémorise l'id de son shell serveur (`Tab.shell`, clé `openjarvis.workbench.workspace`) ; la page se rattache au shell encore vivant et rejoue la sortie gardée par le serveur (2 Mo max) ; si le serveur ne le connaît plus (redémarrage, orphelin libéré après 30 min sans client), un nouveau shell s'ouvre avec un avis. Fermer l'onglet ferme le shell. Vérifié dans Chromium (même PID après rechargement). Limites : fermer un *repo* laisse ses shells orphelins jusqu'à leur libération automatique ; fichiers
    texte UTF-8 de 2 Mo maximum. **Terminal en HTTP** (plus de WebSocket, que le
    relais Windows/WSL bloquait) : `server/terminal_http.py`, client
    `lib/terminalApi.ts` ; le WebSocket de `terminal_routes.py` reste en place
@@ -222,8 +222,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    rattachés à leur conversation au rechargement ; reprise après redémarrage du
    serveur depuis `~/.claude/projects/<dossier>/<id>.jsonl`. Les compteurs
    5 h / 7 j sont alimentés par `rate_limit_event` (`utilization` est une
-   **fraction** : 0,03 = 3 %). Limites : pas de diff visuel des modifications,
-   pas de pièces jointes, pas de choix du modèle dans l'interface, sous-agents
+   **fraction** : 0,03 = 3 %). **Diff visuel** (#42, `FileChanges.tsx`, `DiffView.tsx`, `diffModel.ts`) : pour `Edit` / `MultiEdit` / `Write`, la carte d'outil (au dépliage) et la carte Accepter/Refuser montrent un diff Monaco (éditeur de diff en ligne, chargé à la demande, embarqué) avec +/− lignes ; pour un `Write` en attente d'approbation, la page lit le fichier tel qu'il est sur le disque pour un vrai avant/après (fichier absent = nouveau fichier). Vérifié dans Chromium avec un vrai `claude` (carte d'approbation et carte d'outil). Limites : textes coupés à 200 000 caractères, 6 modifications affichées par carte, `NotebookEdit` sans diff, **Pièces jointes** (#42, `lib/attachments.ts`, `claude_routes.check_files` / `with_files`) : bouton trombone, glisser-déposer ou Ctrl+V ; images PNG/JPEG/GIF/WebP (5 Mo, SVG refusé) envoyées comme blocs image, fichiers texte ou code (liste d'extensions ou `text/*`, 200 Ko chacun, 500 Ko au total, pas de caractère NUL) **dans le prompt**, chacun entre `<attached_file name="…">` (rien n'est écrit sur disque, toute imitation de la balise, quelle que soit la casse ou l'espacement, est neutralisée) ; 5 pièces au plus, images et fichiers ensemble (serveur comme écran) ; l'écran affiche le nom et la taille, jamais le contenu ; un refus dit pourquoi. Vérifié dans Chromium avec un vrai `claude` (il lit le fichier et reconnaît la couleur de l'image). Correctif au passage : la politique de sécurité du serveur bloquait les images `data:` (donc aussi les images collées) ; `img-src 'self' data: blob:` ajouté, rien d'externe. Limites : pas de choix du modèle dans l'interface, sous-agents
    masqués, le bouton Stop interrompt le tour (la conversation continue).
 5. ✅ Chat « Jarvis » pilote — fait, à valider par Loïc. Le médaillon ouvre un
    tiroir à droite (`JarvisPanel.tsx`) : une session `claude` de type `jarvis`
@@ -254,13 +253,23 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `OPENULTRON_PHONE_BOT_TOKEN` et `OPENULTRON_PHONE_OWNER_ID` (anciens noms
    `OPENJARVIS_PHONE_*` acceptés en repli ; les deux préfixes sont retirés des
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
-   Jarvis dédiée (modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
+   Jarvis **seulement sur demande** (`/ultron <texte>`, modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) :
+   **par défaut le robot est un relais sans IA** — un message (texte ou vocal) part tout droit dans la fenêtre Claude Code du
+   repo actif (`_dispatch` / `_to_window`), le repo se change par `/repo <nom> [consigne]` (la consigne part tout de suite dans sa fenêtre) ou « passe sur X » reconnu par motif
+   quand X est exactement un nom de repo (`phone_repos.py`), l'état du repo actif est gardé dans
+   `~/.openjarvis/phone_state.json` ; un repo qui n'est pas actif et qui termine n'envoie qu'une ligne ; **les réponses des fenêtres Claude Code qu'Ultron lance depuis le téléphone
    sont renvoyées toutes seules sur Telegram** (`follow_window` / `_relay` dans `phone_bridge.py`,
    appelé par `POST /v1/jarvis/tool` après `new_claude_tab` / `send_prompt` — seulement pour la
    session Ultron du robot, pas pour le panneau de l'app ; une réponse par tour, nom du repo,
    fichiers modifiés, une ligne si la fenêtre attend une approbation ou travaille depuis 2 min ;
    secrets masqués avant l'envoi, même plafond horaire que tes messages (avis unique puis silence),
-   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ; approbations par boutons ; plafonds : 40 messages/h, 2000
+   tour lancé depuis le téléphone interrompu après 30 min — `OPENULTRON_PHONE_WINDOW_SECONDS`) ;
+   **chaque réponse relayée finit par une « Suite recommandée »** (`PhoneBridge.next_step` :
+   `prompt_suggestion` de `claude` attendu 8 s, sinon `generate_recommendation`, une requête
+   `claude -p` sans outil sur l'abonnement, jamais au-delà de 85 %/95 %) ; bouton « Oui, fais-le »
+   ou « oui » tapé → `jarvis_routes.screen_call("send_prompt")`, même chemin que l'outil d'Ultron ;
+   pas de bouton pour une suggestion sensible (supprimer, pousser, repo, mail…), pas de
+   recommandation si la fenêtre échoue, est interrompue ou attend une approbation ; approbations par boutons ; plafonds : 40 messages/h, 2000
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**

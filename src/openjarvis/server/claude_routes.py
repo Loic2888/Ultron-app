@@ -66,6 +66,10 @@ MAX_PROMPT_CHARS = 100_000
 MAX_IMAGES = 5
 MAX_IMAGE_B64 = 7_000_000  # ~5 MB of image once base64-encoded
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+# Text files attached to a message travel inside the prompt (nothing is stored on disk).
+MAX_FILES = 5
+MAX_FILE_CHARS = 200_000
+MAX_FILES_CHARS = 500_000
 MAX_EVENTS = 20_000
 IDLE_STOP_SECONDS = 600.0
 # While `claude` reports background work (a sub-agent, a command running in the
@@ -104,6 +108,54 @@ def find_claude() -> Optional[str]:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def _file_name(name: str) -> str:
+    """A file name safe to show and to put in a tag (base name, no control chars)."""
+    base = name.replace("\\", "/").split("/")[-1]
+    # Direction marks too: `a\u202etxt.exe` would show reversed, hiding the extension.
+    base = re.sub(
+        r"[\x00-\x1f\x7f<>\"\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", base
+    ).strip()
+    return base[:120] or "file"
+
+
+def check_files(files: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The attached text files, or a clear refusal (count, size, not text)."""
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=413, detail=f"Too many files (max {MAX_FILES})")
+    out: list[dict[str, str]] = []
+    total = 0
+    for f in files:
+        name = _file_name(f.get("name", ""))
+        text = f.get("text", "")
+        if "\x00" in text:
+            raise HTTPException(status_code=400, detail=f"{name} is not a text file")
+        if len(text) > MAX_FILE_CHARS:
+            limit = MAX_FILE_CHARS // 1000
+            raise HTTPException(
+                status_code=413, detail=f"{name} is too large (max {limit} KB)"
+            )
+        total += len(text)
+        if total > MAX_FILES_CHARS:
+            raise HTTPException(
+                status_code=413, detail="The files are too large together"
+            )
+        out.append({"name": name, "text": text})
+    return out
+
+
+def with_files(text: str, files: list[dict[str, str]]) -> str:
+    """The prompt sent to `claude`: the message, then each file in its own tag."""
+    if not files:
+        return text
+    parts = [text] if text else []
+    for f in files:
+        # Any look-alike of the tag, in any case or spacing, is turned into plain text:
+        # a file can neither close its own tag nor open a second one.
+        body = re.sub(r"<(?=\s*/?\s*attached_file)", "&lt;", f["text"], flags=re.I)
+        parts.append(f'<attached_file name="{f["name"]}">\n{body}\n</attached_file>')
+    return "\n\n".join(parts)
 
 
 def _hook_command(name: str, *args: str) -> str:
@@ -749,9 +801,13 @@ class Session:
         self.last_activity = time.monotonic()
 
     async def send(
-        self, text: str, images: Optional[list[dict[str, str]]] = None
+        self,
+        text: str,
+        images: Optional[list[dict[str, str]]] = None,
+        files: Optional[list[dict[str, str]]] = None,
     ) -> None:
         images = images or []
+        files = files or []
         if self.closed:
             raise HTTPException(status_code=409, detail="The session is closed")
         if self.busy:
@@ -765,6 +821,8 @@ class Session:
                 "kind": "user_message",
                 "text": text,
                 "images": images,
+                # Names and sizes only: the content goes to `claude`, not to the screen.
+                "files": [{"name": f["name"], "size": len(f["text"])} for f in files],
             }
         )
         self.turn = {"prompt": text, "started": time.time(), "files": [], "tools": {}}
@@ -774,7 +832,8 @@ class Session:
             repo=self.cwd,
         )
         try:
-            content: Any = text
+            prompt = with_files(text, files)
+            content: Any = prompt
             if images:
                 content = [
                     {
@@ -787,8 +846,8 @@ class Session:
                     }
                     for i in images
                 ]
-                if text:
-                    content.append({"type": "text", "text": text})
+                if prompt:
+                    content.append({"type": "text", "text": prompt})
             await self._write(
                 {"type": "user", "message": {"role": "user", "content": content}}
             )
@@ -1052,9 +1111,15 @@ class ImageBody(BaseModel):
     data: str
 
 
+class FileBody(BaseModel):
+    name: str
+    text: str
+
+
 class MessageBody(BaseModel):
     text: str = ""
     images: list[ImageBody] = []
+    files: list[FileBody] = []
 
 
 class DecideBody(BaseModel):
@@ -1177,18 +1242,20 @@ def create_claude_router() -> APIRouter:
         guard(request)
         session = _get(request, sid)
         text = body.text.strip()
-        if not text and not body.images:
+        if not text and not body.images and not body.files:
             raise HTTPException(status_code=400, detail="Empty message")
         if len(text) > MAX_PROMPT_CHARS:
             raise HTTPException(status_code=413, detail="Message too long")
-        if len(body.images) > MAX_IMAGES:
-            raise HTTPException(status_code=413, detail="Too many images")
+        if len(body.images) + len(body.files) > MAX_IMAGES:
+            # pictures and files share the same limit as the screen (5 together)
+            raise HTTPException(status_code=413, detail="Too many attachments (max 5)")
         for img in body.images:
             if img.media_type not in IMAGE_TYPES:
                 raise HTTPException(status_code=400, detail="Unsupported image type")
             if len(img.data) > MAX_IMAGE_B64:
                 raise HTTPException(status_code=413, detail="Image too large")
-        await session.send(text, [i.model_dump() for i in body.images])
+        files = check_files([f.model_dump() for f in body.files])
+        await session.send(text, [i.model_dump() for i in body.images], files)
         return {"ok": True}
 
     @router.post("/v1/claude/sessions/{sid}/decision")
