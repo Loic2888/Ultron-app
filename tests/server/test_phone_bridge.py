@@ -1991,6 +1991,22 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_an_exact_repo_on_disk_beats_a_partial_open_one(self, repos, monkeypatch):
+        monkeypatch.setattr(
+            FakeScreen, "OPEN", [{"path": "/r/app-jalon", "name": "app-jalon"}]
+        )
+        monkeypatch.setattr(
+            pb, "find_repos", lambda q: [{"path": "/r/app", "name": "app"}]
+        )
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            await bridge.handle_update(msg("/repo app"))
+            assert bridge.active["path"] == "/r/app"
+            await end(bridge)
+
+        asyncio.run(go())
+
     def test_a_sub_folder_that_is_not_open_asks_which_one_to_open(
         self, repos, monkeypatch
     ):

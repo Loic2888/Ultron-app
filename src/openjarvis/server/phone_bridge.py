@@ -840,21 +840,23 @@ class PhoneBridge:
         """Make a repo the active one (and send *prompt* to its window, if given).
 
         False: not a repo change (an ordinary prompt)."""
-        # 1. the repos open in the app: that is what "the repo" means to the owner
-        opened = phone_repos.pick(
-            query, await self._open_repos(), exact_only=not explicit
-        )
-        matches = opened
+        # Exact names win over partial ones; at each level, what is open in the app
+        # wins over the disk. Only /repo accepts a partial name or a plain folder.
+        opened = await self._open_repos()
+        found = await asyncio.to_thread(find_repos, query)
         header = "Which repo?"
+        matches = phone_repos.pick(query, opened, exact_only=True)
         if not matches:
-            # 2. not open: the repos on disk, then (for /repo) any folder with that
-            # exact name, since a project often sits inside a repository
-            found = await asyncio.to_thread(find_repos, query)
-            matches = phone_repos.pick(query, found, exact_only=not explicit)
-            if explicit and not matches:
-                matches = await asyncio.to_thread(find_folders, query)
+            matches = phone_repos.pick(query, found, exact_only=True)
+        if not matches and explicit:
+            # a project often sits inside a repository: any folder with that name
+            matches = await asyncio.to_thread(find_folders, query)
             if len(matches) > 1:
                 header = f'"{query}" is not open in the app. Which one do I open?'
+        if not matches and explicit:
+            matches = phone_repos.pick(query, opened, exact_only=False)
+            if not matches:
+                matches = phone_repos.pick(query, found, exact_only=False)
         if not matches:
             if explicit:
                 await self.say(f'No repo named "{query}" under your home folder.')
