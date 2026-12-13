@@ -122,3 +122,26 @@ def test_windows_carry_the_hook_for_messages_and_sub_agents():
         "general_rules.py" in h["hooks"][0]["command"] for h in hooks["SubagentStart"]
     )
     assert "subagent_limits.py" in hooks["SubagentStart"][0]["hooks"][0]["command"]
+
+
+def test_a_missing_rules_script_never_blocks_the_message(tmp_path):
+    """The repo on a branch without the script must not refuse every message."""
+    hooks = claude_routes.pr_gate_settings()["hooks"]
+    command = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+    present = subprocess.run(
+        ["sh", "-c", command], input="{}", capture_output=True, text=True
+    )
+    assert present.returncode == 0
+
+    real = claude_routes.Path(claude_routes.__file__).resolve().parent / "hooks"
+    gone = command.replace(str(real), str(tmp_path / "nowhere"))
+    missing = subprocess.run(
+        ["sh", "-c", gone], input="{}", capture_output=True, text=True
+    )
+    assert missing.returncode not in (0, 2)  # an error claude ignores, not a block
+
+
+def test_guards_stay_strict_when_their_script_is_missing():
+    hooks = claude_routes.pr_gate_settings()["hooks"]
+    for entry in hooks["PreToolUse"]:
+        assert not entry["hooks"][0]["command"].startswith("test -f")

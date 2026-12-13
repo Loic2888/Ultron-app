@@ -106,9 +106,22 @@ def find_claude() -> Optional[str]:
     return None
 
 
-def _hook_command(name: str, *args: str) -> str:
+def _hook_command(name: str, *args: str, optional: bool = False) -> str:
+    """Shell command of a hook.
+
+    `optional`: the hook only adds context, so a missing script (the repo checked
+    out on a branch without it while the server runs) must not block anything.
+    Python exits 2 on a missing file, and exit 2 means "block" to `claude`: every
+    message was refused. A failed `test -f` exits 1, a non-blocking error. The
+    guards (PR, skills, browser, limits) stay strict: missing, they block.
+    """
     script = Path(__file__).resolve().parent / "hooks" / name
-    return " ".join(shlex.quote(part) for part in (sys.executable, str(script), *args))
+    command = " ".join(
+        shlex.quote(part) for part in (sys.executable, str(script), *args)
+    )
+    if optional:
+        return f"test -f {shlex.quote(str(script))} && {command}"
+    return command
 
 
 def pr_gate_settings() -> dict[str, Any]:
@@ -120,13 +133,17 @@ def pr_gate_settings() -> dict[str, Any]:
     """
 
     def entry(
-        name: str, matcher: str | None = None, timeout: int = 10, args: tuple = ()
+        name: str,
+        matcher: str | None = None,
+        timeout: int = 10,
+        args: tuple = (),
+        optional: bool = False,
     ) -> dict[str, Any]:
         item: dict[str, Any] = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": _hook_command(name, *args),
+                    "command": _hook_command(name, *args, optional=optional),
                     "timeout": timeout,
                 }
             ]
@@ -144,7 +161,7 @@ def pr_gate_settings() -> dict[str, Any]:
     )
     return {
         "hooks": {
-            "UserPromptSubmit": [entry("general_rules.py", args=rules)],
+            "UserPromptSubmit": [entry("general_rules.py", args=rules, optional=True)],
             "PreToolUse": [
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
@@ -158,7 +175,10 @@ def pr_gate_settings() -> dict[str, Any]:
                 ),
             ],
             "PostToolUse": [entry(limits)],
-            "SubagentStart": [entry(limits), entry("general_rules.py", args=rules)],
+            "SubagentStart": [
+                entry(limits),
+                entry("general_rules.py", args=rules, optional=True),
+            ],
             "SubagentStop": [entry(limits)],
         }
     }
