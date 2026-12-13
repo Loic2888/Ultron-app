@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { Plus, SquareTerminal, X, FileCode2, Cpu } from 'lucide-react';
 import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
+import { closeShell } from '../../lib/terminalApi';
 import { TerminalView } from './TerminalView';
 import { useSplit } from './useSplit';
 import { type Tab, openEditorPaths, tabLabel } from './workspaceModel';
@@ -202,7 +203,13 @@ export function Workbench() {
               tabs={session?.terms ?? []}
               active={session?.activeTerm ?? null}
               onSelect={(id) => activeRepo && state.selectTerminal(activeRepo, id)}
-              onClose={(id) => activeRepo && state.closeTerminal(activeRepo, id)}
+              onClose={(id) => {
+                if (!activeRepo) return;
+                // The tab owns its shell: closing the tab ends it (also one found again after a reload).
+                const shell = sessions[activeRepo]?.terms.find((t) => t.id === id)?.shell;
+                if (shell) void closeShell(shell);
+                state.closeTerminal(activeRepo, id);
+              }}
             >
               <button
                 type="button"
@@ -226,7 +233,12 @@ export function Workbench() {
                   const visible = r.path === activeRepo && t.id === sessions[r.path].activeTerm;
                   return (
                     <div key={t.id} className="h-full" style={{ display: visible ? 'block' : 'none' }}>
-                      <TerminalView active={visible} cwd={r.path} />
+                      <TerminalView
+                        active={visible}
+                        cwd={r.path}
+                        shell={t.shell}
+                        onShell={(id) => state.setTerminalShell(r.path, t.id, id)}
+                      />
                     </div>
                   );
                 }),

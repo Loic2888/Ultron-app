@@ -194,7 +194,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    modifié). Chaque repo a ses onglets et ses terminaux ; le workbench reste
    monté quand on change de page (`PersistentWorkbench` dans `App.tsx`).
    Monaco est embarqué (jamais le CDN du wrapper) et chargé à la demande.
-   Limites : terminaux non conservés après rechargement de la page ; fichiers
+   **Terminaux conservés après un rechargement** (#41) : chaque onglet terminal mémorise l'id de son shell serveur (`Tab.shell`, clé `openjarvis.workbench.workspace`) ; la page se rattache au shell encore vivant et rejoue la sortie gardée par le serveur (2 Mo max) ; si le serveur ne le connaît plus (redémarrage, orphelin libéré après 30 min sans client), un nouveau shell s'ouvre avec un avis. Fermer l'onglet ferme le shell. Vérifié dans Chromium (même PID après rechargement). Limites : fermer un *repo* laisse ses shells orphelins jusqu'à leur libération automatique ; fichiers
    texte UTF-8 de 2 Mo maximum. **Terminal en HTTP** (plus de WebSocket, que le
    relais Windows/WSL bloquait) : `server/terminal_http.py`, client
    `lib/terminalApi.ts` ; le WebSocket de `terminal_routes.py` reste en place
