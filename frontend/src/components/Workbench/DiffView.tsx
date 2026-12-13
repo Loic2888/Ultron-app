@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react';
 
 import './monacoSetup';
@@ -23,7 +23,7 @@ export default function DiffView({ path, before, after }: { path: string; before
     },
     [],
   );
-  const rows = Math.max(before.split('\n').length, after.split('\n').length);
+  const rows = useMemo(() => Math.max(lineCount(before), lineCount(after)), [before, after]);
   const height = Math.min(320, Math.max(60, rows * LINE + 24));
   return (
     <div className="overflow-hidden rounded" style={{ height, border: '1px solid #000' }} data-testid="diff-view">
@@ -51,4 +51,10 @@ export default function DiffView({ path, before, after }: { path: string; before
       />
     </div>
   );
+}
+
+function lineCount(s: string): number {
+  let n = 1;
+  for (let i = s.indexOf('\n'); i !== -1; i = s.indexOf('\n', i + 1)) n += 1;
+  return n;
 }

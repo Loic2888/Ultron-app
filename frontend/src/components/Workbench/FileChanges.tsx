@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 
 import { WorkspaceError, readFile } from '../../lib/workspaceApi';
-import { changesOf, diffStats, type FileChange } from './diffModel';
+import { changesOf, diffStats, withDiskBefore, type FileChange } from './diffModel';
 
 const DiffView = lazy(() => import('./DiffView'));
 
@@ -35,34 +35,40 @@ export default function FileChanges({ name, input, current = false }: { name: st
   }
   const shown: FileChange[] = changes
     .slice(0, MAX_SHOWN)
-    .map((c) => (c.kind === 'write' && typeof onDisk === 'string' ? { ...c, before: onDisk } : c));
+    .map((c) => (c.kind === 'write' && typeof onDisk === 'string' ? withDiskBefore(c, onDisk) : c));
   const created = isWrite && current && onDisk === '';
   return (
     <div className="flex flex-col gap-2">
-      {shown.map((c, i) => {
-        const { added, removed } = diffStats(c.before, c.after);
-        return (
-          <div key={i} className="flex flex-col gap-1">
-            <div className="flex items-center gap-2 font-mono text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-              <span className="min-w-0 flex-1 truncate" title={c.path}>
-                {c.path}
-              </span>
-              {created && <span>new file</span>}
-              {c.kind === 'write' && !created && typeof onDisk !== 'string' && <span>whole file</span>}
-              <span style={{ color: '#4ade80' }}>+{added}</span>
-              <span style={{ color: 'var(--color-error)' }}>−{removed}</span>
-            </div>
-            <Suspense fallback={<div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>Loading the diff…</div>}>
-              <DiffView path={c.path} before={c.before} after={c.after} />
-            </Suspense>
-          </div>
-        );
-      })}
+      {shown.map((c, i) => (
+        <ChangeRow key={i} change={c} created={created} wholeFile={c.kind === 'write' && !created && typeof onDisk !== 'string'} />
+      ))}
       {changes.length > MAX_SHOWN && (
         <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
           … and {changes.length - MAX_SHOWN} more edits (see the raw input below)
         </div>
       )}
+    </div>
+  );
+}
+
+function ChangeRow({ change: c, created, wholeFile }: { change: FileChange; created: boolean; wholeFile: boolean }) {
+  // The approval card renders again at every event of the stream: count once per change.
+  const { added, removed } = useMemo(() => diffStats(c.before, c.after), [c.before, c.after]);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2 font-mono text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+        <span className="min-w-0 flex-1 truncate" title={c.path}>
+          {c.path}
+        </span>
+        {created && <span>new file</span>}
+        {wholeFile && <span>whole file</span>}
+        {c.truncated && <span title="Only the start of the file is compared">truncated</span>}
+        <span style={{ color: '#4ade80' }}>+{added}</span>
+        <span style={{ color: 'var(--color-error)' }}>−{removed}</span>
+      </div>
+      <Suspense fallback={<div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>Loading the diff…</div>}>
+        <DiffView path={c.path} before={c.before} after={c.after} />
+      </Suspense>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MAX_DIFF_CHARS, changesOf, diffStats, languageFor } from './diffModel';
+import { MAX_DIFF_CHARS, changesOf, diffStats, languageFor, withDiskBefore } from './diffModel';
 
 describe('changesOf', () => {
   it('reads an Edit as before/after', () => {
@@ -64,5 +64,31 @@ describe('languageFor', () => {
     expect(languageFor('/r/x.PY')).toBe('python');
     expect(languageFor('/r/Makefile')).toBe('plaintext');
     expect(languageFor('/r/.env')).toBe('plaintext');
+  });
+});
+
+describe('withDiskBefore', () => {
+  const big = Array.from({ length: 12_000 }, (_, i) => `line ${i} of a long file`).join('\n');
+
+  it('cuts the file on disk like the new content, so one changed line stays one', () => {
+    expect(big.length).toBeGreaterThan(MAX_DIFF_CHARS);
+    const write = changesOf('Write', { file_path: 'a.txt', content: big.replace('line 0 ', 'LINE 0 ') })![0];
+    expect(write.truncated).toBe(true);
+    const c = withDiskBefore(write, big);
+    expect(c.before.length).toBe(MAX_DIFF_CHARS);
+    expect(c.truncated).toBe(true);
+    expect(diffStats(c.before, c.after)).toEqual({ added: 1, removed: 1 });
+  });
+
+  it('marks a small new content against a big file as truncated', () => {
+    const write = changesOf('Write', { file_path: 'a.txt', content: 'short' })![0];
+    expect(write.truncated).toBeUndefined();
+    expect(withDiskBefore(write, big).truncated).toBe(true);
+    expect(withDiskBefore(write, 'old').truncated).toBeUndefined();
+  });
+
+  it('marks an edit that was cut', () => {
+    const edit = changesOf('Edit', { file_path: 'a.txt', old_string: big, new_string: 'x' })![0];
+    expect(edit.truncated).toBe(true);
   });
 });
