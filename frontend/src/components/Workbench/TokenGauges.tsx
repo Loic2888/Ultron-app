@@ -1,10 +1,27 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 
 import { fetchUsage, refreshUsage } from '../../lib/journalApi';
 import { formatReset, toneForPct, usageFromSaved, type PlanWindow } from '../../lib/planUsage';
 import { useAppStore } from '../../lib/store';
 import { MetalGauge } from '../futuristic/MetalGauge';
-import { dragOffset, loadOffset, saveOffset, type GaugeOffset } from './gaugePosition';
+import {
+  ORIGIN,
+  RIGHT_GAP,
+  clampOffset,
+  dragOffset,
+  loadOffset,
+  nudgeOffset,
+  saveOffset,
+  type GaugeBounds,
+  type GaugeOffset,
+} from './gaugePosition';
 
 function Dial({ label, win }: { label: string; win: PlanWindow | null }) {
   const pct = win?.pct ?? null;
@@ -46,45 +63,90 @@ export function TokenGauges() {
       alive = false;
     };
   }, []);
-  const [offset, setOffset] = useState<GaugeOffset>(loadOffset);
+  // `stored` is what the user chose; `offset` is what is shown, which is the
+  // same unless the window got too small, so a big window brings it back.
+  const [stored, setStored] = useState<GaugeOffset>(loadOffset);
+  const [bounds, setBounds] = useState<GaugeBounds | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const offset = bounds ? clampOffset(stored, bounds) : stored;
   const drag = useRef<{ start: { x: number; y: number }; from: GaugeOffset } | null>(null);
-  const latest = useRef(offset);
-  latest.current = offset;
+  const shown = useRef(offset);
+  shown.current = offset;
+  const boundsRef = useRef(bounds);
+  boundsRef.current = bounds;
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = asideRef.current;
+      const area = el?.offsetParent as HTMLElement | null;
+      if (!el || !area) return;
+      const next = { vw: area.clientWidth, vh: area.clientHeight, w: el.offsetWidth, h: el.offsetHeight };
+      setBounds((prev) =>
+        prev && prev.vw === next.vw && prev.vh === next.vh && prev.w === next.w && prev.h === next.h ? prev : next,
+      );
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  const keep = (o: GaugeOffset) => (boundsRef.current ? clampOffset(o, boundsRef.current) : o);
+  const commit = (o: GaugeOffset) => {
+    setStored(o);
+    saveOffset(o);
+  };
 
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { start: { x: e.clientX, y: e.clientY }, from: latest.current };
+    drag.current = { start: { x: e.clientX, y: e.clientY }, from: shown.current };
   };
   const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    if (d) setOffset(dragOffset(d.from, d.start, { x: e.clientX, y: e.clientY }));
+    if (d) setStored(keep(dragOffset(d.from, d.start, { x: e.clientX, y: e.clientY })));
   };
   const onUp = () => {
     if (!drag.current) return;
     drag.current = null;
-    saveOffset(latest.current);
+    commit(shown.current);
+  };
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Home') {
+      e.preventDefault();
+      commit(ORIGIN);
+      return;
+    }
+    const next = nudgeOffset(shown.current, e.key, e.shiftKey);
+    if (!next) return;
+    e.preventDefault();
+    commit(keep(next));
   };
 
   return (
     <aside
+      ref={asideRef}
       className="absolute flex flex-col items-center pointer-events-none z-30"
       style={{
-        right: 10,
+        right: RIGHT_GAP,
         top: '50%',
         transform: `translate(${offset.dx}px, calc(-50% + ${offset.dy}px))`,
       }}
       aria-label="Subscription usage"
     >
       <div
-        className="pointer-events-auto cursor-grab active:cursor-grabbing select-none flex items-center justify-center"
+        className="pointer-events-auto cursor-grab active:cursor-grabbing select-none flex items-center justify-center rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/50"
         style={{ touchAction: 'none', width: 56, height: 16 }}
-        title="Drag to move"
+        title="Drag to move · arrow keys move (Shift: faster) · double-click or Home to reset"
+        role="button"
+        tabIndex={0}
+        aria-label="Move the usage gauges: arrow keys to move, Home to reset"
         data-testid="gauges-grip"
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
+        onDoubleClick={() => commit(ORIGIN)}
+        onKeyDown={onKey}
       >
         <span aria-hidden="true" className="block rounded-full" style={{ width: 28, height: 4, background: 'rgba(255,255,255,0.28)' }} />
       </div>

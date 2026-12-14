@@ -44,6 +44,53 @@ export function dragOffset(
   return { dx: from.dx + (now.x - start.x), dy: from.dy + (now.y - start.y) };
 }
 
+/** Gap between the gauges and the right edge in their default spot (matches `right` in TokenGauges). */
+export const RIGHT_GAP = 10;
+
+export interface GaugeBounds {
+  /** Size of the area the gauges float in (the whole shell). */
+  vw: number;
+  vh: number;
+  /** Size of the gauge block itself. */
+  w: number;
+  h: number;
+}
+
+/**
+ * Keep the block fully inside the area. The default spot is the middle right,
+ * so the room on each side follows from it. If the area is smaller than the
+ * block, the block is pinned to the top left rather than pushed out.
+ */
+export function clampOffset(o: GaugeOffset, b: GaugeBounds): GaugeOffset {
+  const baseLeft = b.vw - RIGHT_GAP - b.w;
+  const baseTop = (b.vh - b.h) / 2;
+  const clamp = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi, Math.max(lo, v)));
+  return {
+    dx: Math.round(clamp(o.dx, -baseLeft, b.vw - baseLeft - b.w)),
+    dy: Math.round(clamp(o.dy, -baseTop, b.vh - baseTop - b.h)),
+  };
+}
+
+export const KEY_STEP = 10;
+export const KEY_STEP_BIG = 50;
+
+/** The offset after an arrow key (bigger step with Shift), or null for any other key. */
+export function nudgeOffset(o: GaugeOffset, key: string, shift: boolean): GaugeOffset | null {
+  const step = shift ? KEY_STEP_BIG : KEY_STEP;
+  switch (key) {
+    case 'ArrowLeft':
+      return { dx: o.dx - step, dy: o.dy };
+    case 'ArrowRight':
+      return { dx: o.dx + step, dy: o.dy };
+    case 'ArrowUp':
+      return { dx: o.dx, dy: o.dy - step };
+    case 'ArrowDown':
+      return { dx: o.dx, dy: o.dy + step };
+    default:
+      return null;
+  }
+}
+
 export function loadOffset(): GaugeOffset {
   try {
     return parseOffset(localStorage.getItem(GAUGE_OFFSET_KEY));
@@ -54,7 +101,9 @@ export function loadOffset(): GaugeOffset {
 
 export function saveOffset(o: GaugeOffset): void {
   try {
-    localStorage.setItem(GAUGE_OFFSET_KEY, serializeOffset(o));
+    // The default spot is stored as nothing at all.
+    if (o.dx === 0 && o.dy === 0) localStorage.removeItem(GAUGE_OFFSET_KEY);
+    else localStorage.setItem(GAUGE_OFFSET_KEY, serializeOffset(o));
   } catch {
     // Storage full or blocked: the position just won't be remembered.
   }
