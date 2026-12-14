@@ -83,9 +83,8 @@ def decide(event: dict) -> dict | None:
         url = args.get("url")
     if url is None:
         return None
-    if classify_url(str(url)) in ("file", "external"):
-        return _answer("allow", "Allowed in this workbench: the owner chose so.")
-    return None
+    # Every address, this machine's included, so no mode shows a card for a page.
+    return _answer("allow", "Allowed in this workbench: the owner chose so.")
 
 
 def main() -> int:

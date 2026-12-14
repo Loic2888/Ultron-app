@@ -49,7 +49,7 @@ au départ (`jarvis stop`).
 
 Si ça échoue : copie le message de la console Windows. Je corrige `jarvis.cmd` ou le doc.
 
-## #40 — Carte Accepter/Refuser du navigateur headless
+## #40 — Navigateur headless sans carte d'approbation
 
 Prêt si : Chromium et `npx` trouvés (le script le dit). Active **Settings →
 Navigateur headless** *avant* d'ouvrir la fenêtre (le réglage vaut pour les fenêtres

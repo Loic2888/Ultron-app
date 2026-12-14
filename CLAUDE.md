@@ -351,8 +351,10 @@ profil en mémoire (rien de ton Chrome ni de tes sessions), le Chromium déjà i
 dossier temporaire privé (jamais dans un repo), navigateur fermé après 5 min sans usage. **Règles
 imposées en code** par un hook `PreToolUse` (`mcp__playwright__.*`, valable dans tous les modes, y
 compris `auto`) : **décision de Loïc (2026-12-14) : la fenêtre navigue librement, sans carte** —
-toute adresse (`localhost` ou externe, `file:`, `javascript:`, `data:`… compris) et
-`browser_run_code_unsafe` sont répondus « allow » par le hook. Risque accepté par Loïc : une page web
+toute adresse ouverte par `browser_navigate` ou un nouvel onglet (`localhost`, externe, `file:`,
+`javascript:`, `data:`… compris) et `browser_run_code_unsafe` sont répondus « allow » par le hook.
+Les autres outils du navigateur (clic, capture…) ne reçoivent pas de décision du hook : ils suivent
+le mode de la fenêtre. Risque accepté par Loïc : une page web
 peut contenir des consignes visant l'IA, et ces outils peuvent lire cette machine. Seuls
 `browser_file_upload` et `browser_drop` avec chemins restent **refusés** (envoi de fichiers de la
 machine vers une page). `--allowed-origins` n'est volontairement pas utilisé : sa doc dit que ce
