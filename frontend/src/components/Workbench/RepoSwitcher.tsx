@@ -5,6 +5,7 @@ import { getRepo } from '../../lib/workspaceApi';
 import { useClaude } from './claudeStore';
 import { CloneDialog } from './CloneDialog';
 import { FolderPicker } from './FolderPicker';
+import { trackFinished } from './repoStatus';
 import { basename } from './workspaceModel';
 import { dirtyKeyOf, useWorkspace } from './workspaceStore';
 
@@ -20,7 +21,8 @@ export function RepoSwitcher() {
 
   const [picking, setPicking] = useState(false);
   const [cloning, setCloning] = useState(false);
-  const [done, setDone] = useState<Set<string>>(new Set());
+  // Chats that finished their turn and wait for the user's next message.
+  const [finishedChats, setFinishedChats] = useState<ReadonlySet<string>>(new Set());
   const sessions = useWorkspace((s) => s.sessions);
   // Per repo: is a Claude chat working, or does it wait for an answer?
   const chatStates = useClaude((s) => s.chats);
@@ -28,24 +30,19 @@ export function RepoSwitcher() {
     (sessions[repoPath]?.tabs ?? []).filter((t) => t.kind === 'claude' && t.chat).map((t) => t.chat as string);
   const workingIn = (repoPath: string) => repoChats(repoPath).some((k) => chatStates[k]?.model.busy);
   const waitingFor = (repoPath: string) => repoChats(repoPath).some((k) => (chatStates[k]?.model.approvals.length ?? 0) > 0);
-  const workingKey = repos.map((r) => (workingIn(r.path) ? '1' : '0')).join('');
-  const prevWorking = useRef<Record<string, boolean>>({});
-  // A repo that was working and stopped while it was not on screen: tell the user.
+  const allChats = repos.flatMap((r) => repoChats(r.path));
+  const busyNow: Record<string, boolean> = {};
+  for (const k of allChats) busyNow[k] = !!chatStates[k]?.model.busy;
+  const busyKey = allChats.map((k) => `${k}:${busyNow[k] ? 1 : 0}`).join('|');
+  const prevBusy = useRef<Record<string, boolean>>({});
+  // A chat that stopped working keeps its green dot until the user answers it
+  // or closes it: viewing the repo does not clear it.
   useEffect(() => {
-    const now: Record<string, boolean> = {};
-    const finished: string[] = [];
-    for (const r of repos) {
-      now[r.path] = workingIn(r.path);
-      if (prevWorking.current[r.path] && !now[r.path] && r.path !== activeRepo) finished.push(r.path);
-    }
-    prevWorking.current = now;
-    setDone((d) => {
-      const next = new Set([...d].filter((p) => p !== activeRepo && repos.some((r) => r.path === p)));
-      for (const p of finished) next.add(p);
-      return next.size === d.size && [...next].every((p) => d.has(p)) ? d : next;
-    });
+    setFinishedChats((f) => trackFinished(prevBusy.current, busyNow, f));
+    prevBusy.current = busyNow;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workingKey, activeRepo, repos]);
+  }, [busyKey]);
+  const finishedIn = (repoPath: string) => repoChats(repoPath).some((k) => finishedChats.has(k));
   const [branches, setBranches] = useState<Record<string, string | null>>({});
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -146,11 +143,11 @@ export function RepoSwitcher() {
                     className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
                     style={{ background: 'var(--color-warning, #f59e0b)' }}
                   />
-                ) : done.has(r.path) ? (
+                ) : finishedIn(r.path) ? (
                   <span
                     role="status"
                     aria-label="Claude has finished"
-                    title="Claude has finished"
+                    title="Claude has finished and waits for your answer"
                     className="inline-block h-2 w-2 shrink-0 rounded-full"
                     style={{ background: '#22c55e', boxShadow: '0 0 6px #22c55e' }}
                   />
