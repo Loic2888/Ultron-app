@@ -273,7 +273,8 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    caractères, 15 min par tâche, tâches refusées si l'abonnement dépasse 85 %
    (5 h) ou 95 % (7 j) ; messages reçus hors ligne jetés au démarrage ; jeton
    jamais journalisé (httpx réduit à WARNING). Testé contre un **faux Telegram**
-   (40 tests), **jamais contre le vrai** (il faut le jeton de Loïc). **Bureau** :
+   (40 tests), puis **essayé par Loïc sur le vrai Telegram le 2026-12-13 : tout a fonctionné**
+   (le détail des cas essayés n'a pas été consigné). **Bureau** :
    choix d'une fenêtre Edge « application » (PWA, `start_url=/workspace`) plutôt
    que Tauri ; commande `jarvis desktop` (`cli/desktop_cmd.py`) : le serveur
    seul sert l'interface construite (sans Node) et ouvre la fenêtre ; lanceur
@@ -363,8 +364,8 @@ vue (l'essai tournait en `claude -p`, sans personne pour répondre).
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
 par `OPENULTRON_PHONE_VOICE_MODEL`), puis traité comme un message tapé (mêmes
 plafonds ; jamais lu comme une `/commande`). Limites : 180 s, 8 Mo. Le bot répond
-« Heard: … » pour que Loïc vérifie la transcription. Testé avec un faux Telegram,
-pas avec le vrai.
+« Heard: … » pour que Loïc vérifie la transcription. Testé avec un faux Telegram ;
+l'essai réel de Loïc du 2026-12-13 (« tout fonctionne ») ne précise pas ce cas.
 
 **Approbations des fenêtres depuis Telegram** (#54, `phone_approvals.py` + `phone_bridge.py`) :
 une fenêtre suivie qui demande une permission envoie une carte (repo, outil, fichier/commande
@@ -375,7 +376,7 @@ d'office pour un tour lancé du téléphone) ; destructif ou envoi vers l'extér
 `confirm <code>` obligatoire, pas de bouton Accept. Refus automatique après 10 min
 (`OPENULTRON_PHONE_APPROVAL_SECONDS`) pour un tour lancé du téléphone, avec avis. `/stop`
 arrête aussi la fenêtre du dernier repo utilisé depuis le téléphone. Testé avec un faux
-Telegram, pas avec le vrai (#38).
+Telegram ; l'essai réel de Loïc du 2026-12-13 (« tout fonctionne ») ne précise pas ce cas (#38).
 
 **Journal** (ajouté après l'étape 6) : `server/journal.py`, tout reste local dans
 `~/.openjarvis/journal/` — `logs.jsonl` (chaque action : repo ouvert/fermé/changé,
