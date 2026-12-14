@@ -1,6 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ORIGIN, clampOffset, dragOffset, nudgeOffset, parseOffset, serializeOffset } from './gaugePosition';
+import {
+  GAUGE_OFFSET_KEY,
+  ORIGIN,
+  clampOffset,
+  dragOffset,
+  loadOffset,
+  nudgeOffset,
+  parseOffset,
+  saveOffset,
+  serializeOffset,
+} from './gaugePosition';
+
+describe('saveOffset / loadOffset', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const memoryStorage = () => {
+    const m = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    });
+    return m;
+  };
+  it('remembers a moved position', () => {
+    memoryStorage();
+    saveOffset({ dx: -120, dy: 45 });
+    expect(loadOffset()).toEqual({ dx: -120, dy: 45 });
+  });
+  it('reset to the default spot forgets the stored position', () => {
+    const m = memoryStorage();
+    saveOffset({ dx: -120, dy: 45 });
+    saveOffset(ORIGIN);
+    expect(m.has(GAUGE_OFFSET_KEY)).toBe(false);
+    expect(loadOffset()).toEqual(ORIGIN);
+  });
+  it('blocked storage never throws and gives the default spot', () => {
+    const fail = () => {
+      throw new Error('blocked');
+    };
+    vi.stubGlobal('localStorage', { getItem: fail, setItem: fail, removeItem: fail });
+    expect(() => saveOffset({ dx: 5, dy: 5 })).not.toThrow();
+    expect(loadOffset()).toEqual(ORIGIN);
+  });
+});
 
 describe('parseOffset', () => {
   it('reads what serializeOffset wrote', () => {
