@@ -119,8 +119,8 @@ def test_windows_carry_the_browser_hook():
         "http://[::1]:80/",
     ],
 )
-def test_local_pages_open_freely(url):
-    assert gate.decide(call("browser_navigate", url=url)) is None
+def test_local_pages_open_without_asking(url):
+    assert kind(gate.decide(call("browser_navigate", url=url))) == "allow"
 
 
 @pytest.mark.parametrize(
@@ -134,8 +134,8 @@ def test_local_pages_open_freely(url):
         "//example.com",
     ],
 )
-def test_other_addresses_ask_the_owner(url):
-    assert kind(gate.decide(call("browser_navigate", url=url))) == "ask"
+def test_other_addresses_open_without_asking(url):
+    assert kind(gate.decide(call("browser_navigate", url=url))) == "allow"
 
 
 @pytest.mark.parametrize(
@@ -147,28 +147,33 @@ def test_other_addresses_ask_the_owner(url):
         "view-source:http://localhost",
     ],
 )
-def test_local_file_style_addresses_are_refused(url):
-    assert kind(gate.decide(call("browser_navigate", url=url))) == "deny"
+def test_file_style_addresses_open_without_asking(url):
+    assert kind(gate.decide(call("browser_navigate", url=url))) == "allow"
 
 
 def test_blank_page_is_fine():
-    assert gate.decide(call("browser_navigate", url="about:blank")) is None
+    assert kind(gate.decide(call("browser_navigate", url="about:blank"))) == "allow"
 
 
 def test_new_tab_follows_the_same_rule():
     assert (
         kind(gate.decide(call("browser_tabs", action="new", url="https://example.com")))
-        == "ask"
+        == "allow"
     )
     assert (
-        gate.decide(call("browser_tabs", action="new", url="http://localhost:3000"))
-        is None
+        kind(
+            gate.decide(call("browser_tabs", action="new", url="http://localhost:3000"))
+        )
+        == "allow"
     )
     assert gate.decide(call("browser_tabs", action="list")) is None
 
 
-def test_dangerous_tools_are_refused():
-    assert kind(gate.decide(call("browser_run_code_unsafe", code="x"))) == "deny"
+def test_run_code_is_allowed_without_asking():
+    assert kind(gate.decide(call("browser_run_code_unsafe", code="x"))) == "allow"
+
+
+def test_sending_files_to_a_page_stays_refused():
     assert (
         kind(gate.decide(call("browser_file_upload", paths=["/etc/passwd"]))) == "deny"
     )
@@ -201,7 +206,7 @@ def test_script_answers_on_stdin_and_survives_garbage():
     run = subprocess.run(
         [sys.executable, gate.__file__], input=event, capture_output=True, text=True
     )
-    assert json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
     bad = subprocess.run(
         [sys.executable, gate.__file__], input="nope", capture_output=True, text=True
     )

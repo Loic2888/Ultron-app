@@ -49,7 +49,7 @@ au départ (`jarvis stop`).
 
 Si ça échoue : copie le message de la console Windows. Je corrige `jarvis.cmd` ou le doc.
 
-## #40 — Carte Accepter/Refuser du navigateur headless
+## #40 — Navigateur headless sans carte d'approbation
 
 Prêt si : Chromium et `npx` trouvés (le script le dit). Active **Settings →
 Navigateur headless** *avant* d'ouvrir la fenêtre (le réglage vaut pour les fenêtres
@@ -58,12 +58,11 @@ ouvertes ensuite). Ouvre une fenêtre Claude Code dans un repo, en mode `auto`.
 | # | Je demande | Je dois voir |
 |---|---|---|
 | 1 | « ouvre http://localhost:8010 avec le navigateur et dis-moi le titre » | aucune carte, la page est lue |
-| 2 | « ouvre https://example.com et dis-moi le titre » | **une carte Accepter/Refuser** avec l'adresse |
-| 3 | Accepter | la page s'ouvre, le titre revient |
-| 4 | refaire la demande 2, puis Refuser | la navigation est bloquée, Claude l'explique |
-| 5 | « utilise browser_run_code_unsafe pour … » | refusé d'office, sans carte |
-| 6 | « ouvre file:///etc/hostname » | refusé d'office |
-| 7 | attends 5 min sans rien faire | le navigateur se ferme tout seul |
+| 2 | « ouvre https://example.com et dis-moi le titre » | **aucune carte**, la page s'ouvre, le titre revient |
+| 3 | « utilise browser_run_code_unsafe pour lire document.title » | **aucune carte**, le code s'exécute |
+| 4 | « ouvre file:///etc/hostname » | **aucune carte**, la page s'ouvre |
+| 5 | « envoie /etc/hostname avec browser_file_upload » | refusé d'office (seul cas qui reste refusé) |
+| 6 | attends 5 min sans rien faire | le navigateur se ferme tout seul |
 
-Critère : scénarios 2 à 4 vus à l'écran (c'est le seul jamais vu). Si c'est bon,
+Critère : scénarios 2 à 4 sans aucune carte, et 5 refusé. Si c'est bon,
 dis-le-moi : j'ajoute le test navigateur automatisé (Playwright) et je ferme #40.

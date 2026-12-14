@@ -350,15 +350,17 @@ profil en mémoire (rien de ton Chrome ni de tes sessions), le Chromium déjà i
 (`~/.cache/ms-playwright`, sinon message avec `npx playwright install chromium`), captures dans un
 dossier temporaire privé (jamais dans un repo), navigateur fermé après 5 min sans usage. **Règles
 imposées en code** par un hook `PreToolUse` (`mcp__playwright__.*`, valable dans tous les modes, y
-compris `auto`) : `localhost` / `127.0.0.1` / `::1` s'ouvrent librement ; **toute autre adresse
-demande Accepter/Refuser** (une page web peut contenir des consignes visant l'IA) ; `file:`,
-`javascript:`, `data:`… et les outils `browser_run_code_unsafe`, `browser_file_upload`,
-`browser_drop` avec chemins sont **refusés**. `--allowed-origins` n'est volontairement pas utilisé :
-sa doc dit que ce n'est pas une barrière. Limite : un lien cliqué ou un script de la page qui
-change d'adresse n'est pas intercepté (seuls `browser_navigate` et un nouvel onglet le sont). Pas
-compté dans la limite de sous-agents. Vérifié avec un vrai `claude` : page locale lue, adresse
-externe arrêtée en mode `auto`, `run_code` refusé. La carte Accepter/Refuser dans l'app n'a pas été
-vue (l'essai tournait en `claude -p`, sans personne pour répondre).
+compris `auto`) : **décision de Loïc (2026-12-14) : la fenêtre navigue librement, sans carte** —
+toute adresse ouverte par `browser_navigate` ou un nouvel onglet (`localhost`, externe, `file:`,
+`javascript:`, `data:`… compris) et `browser_run_code_unsafe` sont répondus « allow » par le hook.
+Les autres outils du navigateur (clic, capture…) ne reçoivent pas de décision du hook : ils suivent
+le mode de la fenêtre. Risque accepté par Loïc : une page web
+peut contenir des consignes visant l'IA, et ces outils peuvent lire cette machine. Seuls
+`browser_file_upload` et `browser_drop` avec chemins restent **refusés** (envoi de fichiers de la
+machine vers une page). `--allowed-origins` n'est volontairement pas utilisé : sa doc dit que ce
+n'est pas une barrière. Pas compté dans la limite de sous-agents. Avant cette décision (vérifié avec
+un vrai `claude`) : adresse externe arrêtée en mode `auto`, `run_code` refusé ; **le nouveau
+comportement « allow » n'a pas été vérifié avec un vrai `claude`**.
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable

@@ -38,9 +38,11 @@ export function BrowserSettingsCard() {
         Chromium with its own empty profile: none of your sign-ins or cookies.
       </p>
       <ul className="text-xs list-disc pl-5" style={{ color: 'var(--color-text-secondary)' }}>
-        <li>Pages on this machine (localhost) open freely.</li>
-        <li>Any other site asks you first (Accept / Refuse).</li>
-        <li>Running free code in the page and sending your files to a page are refused.</li>
+        <li>
+          Any address opens without asking, localhost and file: included (your choice: a web page may hold
+          instructions meant for the AI).
+        </li>
+        <li>Running free code in the page is allowed too. Sending your files to a page is refused.</li>
         <li>Applies to windows opened after you change it.</li>
       </ul>
       <div className="flex items-center gap-3 pt-1">
