@@ -44,7 +44,7 @@ from openjarvis.server.terminal_routes import (
 )
 from openjarvis.server.workspace_routes import guard
 
-MAX_SHELLS = 8
+MAX_SHELLS = 10
 MAX_BUFFER_CHARS = 2_000_000
 KEEPALIVE_SECONDS = 15.0
 ORPHAN_SECONDS = 1800.0  # nobody attached nor typing for this long: stop it

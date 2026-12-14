@@ -131,6 +131,54 @@ describe('opening a chat', () => {
   });
 });
 
+describe('a chat freed to make room for another', () => {
+  const freed = () => {
+    let calls = 0;
+    m.streamEvents.mockImplementation(async (_id, _after, _on, signal) => {
+      calls += 1;
+      if (calls === 1) throw new WorkspaceError(410, 'closed to make room');
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    });
+  };
+
+  it('is not reopened by itself (that would free another chat in turn, for ever)', async () => {
+    freed();
+    await useClaude.getState().open('k1', '/home/u/a');
+    await flush();
+    expect(m.createSession).toHaveBeenCalledTimes(1);
+    expect(useClaude.getState().chats.k1).toMatchObject({
+      status: 'error',
+      sessionId: null,
+      error: 'closed to make room',
+    });
+  });
+
+  it('opens again, picking up its conversation, when the user asks', async () => {
+    freed();
+    await useClaude.getState().open('k1', '/home/u/a');
+    await flush();
+    const chat = useClaude.getState().chats.k1;
+    useClaude.setState({ chats: { k1: { ...chat, model: { ...chat.model, claudeSessionId: 'conv-1' } } } });
+    await useClaude.getState().open('k1', '/home/u/a');
+    expect(m.createSession).toHaveBeenCalledTimes(2);
+    expect(m.createSession.mock.calls[1][2]).toBe('conv-1');
+    expect(useClaude.getState().chats.k1.status).toBe('ready');
+  });
+
+  it('a chat the server merely forgot is still reopened at once', async () => {
+    let calls = 0;
+    m.streamEvents.mockImplementation(async (_id, _after, _on, signal) => {
+      calls += 1;
+      if (calls === 1) throw new WorkspaceError(404, 'gone');
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    });
+    await useClaude.getState().open('k1', '/home/u/a');
+    await flush();
+    await flush();
+    expect(m.createSession).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('a Jarvis chat', () => {
   it('is created with the jarvis kind and keeps it', async () => {
     await useClaude.getState().open('jarvis', '/home/u', 'jarvis');

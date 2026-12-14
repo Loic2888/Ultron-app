@@ -128,8 +128,13 @@ def build_sources(
     find_chat: Callable[[str], Any],
     find_term: Callable[[str], Any],
     bridge: Any,
+    was_evicted: Callable[[str], bool] = lambda _sid: False,
 ) -> tuple[list[_Source], list[dict[str, Any]]]:
-    """Sources for the subscriptions, and the ones that no longer exist."""
+    """Sources for the subscriptions, and the ones that no longer exist.
+
+    A chat freed to make room is reported as ``evicted`` (not ``missing``): its
+    page must wait for the user instead of reopening it, which would free
+    another chat in turn."""
     sources: list[_Source] = []
     missing: list[dict[str, Any]] = []
     for sub in subs:
@@ -146,7 +151,14 @@ def build_sources(
             found = bridge
             sources.append(_CmdSource(sub, bridge))
         if found is None:
-            missing.append({"ch": sub.ch, "id": sub.id, "ended": "missing"})
+            evicted = sub.ch == "chat" and was_evicted(sub.id)
+            missing.append(
+                {
+                    "ch": sub.ch,
+                    "id": sub.id,
+                    "ended": "evicted" if evicted else "missing",
+                }
+            )
     return sources, missing
 
 
@@ -213,7 +225,8 @@ def create_hub_router() -> APIRouter:
     async def hub_poll(request: Request, body: PollBody) -> dict[str, Any]:
         guard(request)
         app = request.app
-        chats = claude_routes.manager_of(app).sessions
+        manager = claude_routes.manager_of(app)
+        chats = manager.sessions
         shells = terminal_http._manager(app).shells
 
         def find_term(sid: str) -> Any:
@@ -225,6 +238,7 @@ def create_hub_router() -> APIRouter:
             find_chat=chats.get,
             find_term=find_term,
             bridge=jarvis_routes._bridge(request),
+            was_evicted=lambda sid: sid in manager.evicted,
         )
         return await poll(
             sources, missing, body.wait, disconnected=request.is_disconnected

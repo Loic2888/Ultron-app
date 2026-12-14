@@ -61,7 +61,20 @@ from openjarvis.server import (
 from openjarvis.server.terminal_routes import terminal_env
 from openjarvis.server.workspace_routes import guard, resolve_inside_home
 
-MAX_SESSIONS = 6
+
+def _max_sessions() -> int:
+    """Chats open at once: 16 by default, ``OPENJARVIS_MAX_CHATS`` to change it.
+
+    A started chat is one ``claude`` process (about 130 MB when idle, more when
+    working): raise it only if the machine has the memory."""
+    try:
+        value = int(os.environ.get("OPENJARVIS_MAX_CHATS", ""))
+    except ValueError:
+        return 16
+    return min(64, max(2, value))
+
+
+MAX_SESSIONS = _max_sessions()
 MAX_PROMPT_CHARS = 100_000
 MAX_IMAGES = 5
 MAX_IMAGE_B64 = 7_000_000  # ~5 MB of image once base64-encoded
@@ -1002,9 +1015,15 @@ class Session:
             pass
 
 
+MAX_EVICTED_KEPT = 500
+
+
 class Manager:
     def __init__(self) -> None:
         self.sessions: dict[str, Session] = {}
+        # Chats freed to make room (not closed by the user). The hub tells their
+        # page so, instead of "gone": the page must not reopen them by itself.
+        self.evicted: dict[str, None] = {}
         atexit.register(self.kill_all)
 
     def kill_all(self) -> None:
@@ -1071,6 +1090,9 @@ async def make_session(
         oldest = min(idle, key=lambda s: s.last_activity)
         await oldest.close()
         mgr.sessions.pop(oldest.id, None)
+        mgr.evicted[oldest.id] = None
+        while len(mgr.evicted) > MAX_EVICTED_KEPT:
+            mgr.evicted.pop(next(iter(mgr.evicted)))
     session = Session(
         uuid.uuid4().hex,
         str(cwd),

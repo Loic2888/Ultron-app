@@ -143,6 +143,12 @@ export const useClaude = create<Store>((set, get) => {
         return; // the server ended the stream: the chat was closed
       } catch (err) {
         if (ctl.signal.aborted) return;
+        if (err instanceof WorkspaceError && err.status === 410) {
+          // Freed to make room for another chat. Reopening it here would free
+          // yet another one, and they would take turns for ever: wait for the user.
+          patch(key, { sessionId: null, status: 'error', error: err.message });
+          return;
+        }
         if (err instanceof WorkspaceError && err.status === 404) {
           // The server restarted and forgot the chat: start it again, resuming.
           patch(key, { sessionId: null });
