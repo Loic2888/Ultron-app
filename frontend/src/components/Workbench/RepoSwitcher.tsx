@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FolderGit2, GitFork, Plus, X } from 'lucide-react';
 
 import { getRepo } from '../../lib/workspaceApi';
+import { isWorking } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { CloneDialog } from './CloneDialog';
 import { FolderPicker } from './FolderPicker';
@@ -28,11 +29,14 @@ export function RepoSwitcher() {
   const chatStates = useClaude((s) => s.chats);
   const repoChats = (repoPath: string): string[] =>
     (sessions[repoPath]?.tabs ?? []).filter((t) => t.kind === 'claude' && t.chat).map((t) => t.chat as string);
-  const workingIn = (repoPath: string) => repoChats(repoPath).some((k) => chatStates[k]?.model.busy);
+  const workingIn = (repoPath: string) => repoChats(repoPath).some((k) => {
+      const c = chatStates[k];
+      return !!c && isWorking(c.model);
+    });
   const waitingFor = (repoPath: string) => repoChats(repoPath).some((k) => (chatStates[k]?.model.approvals.length ?? 0) > 0);
   const allChats = repos.flatMap((r) => repoChats(r.path));
   const busyNow: Record<string, boolean> = {};
-  for (const k of allChats) busyNow[k] = !!chatStates[k]?.model.busy;
+  for (const k of allChats) busyNow[k] = !!chatStates[k] && isWorking(chatStates[k].model);
   const busyKey = allChats.map((k) => `${k}:${busyNow[k] ? 1 : 0}`).join('|');
   const prevBusy = useRef<Record<string, boolean>>({});
   // A chat that stopped working keeps its green dot until the user answers it
@@ -139,7 +143,7 @@ export function RepoSwitcher() {
                   <span
                     role="status"
                     aria-label="Claude is working"
-                    title="Claude is working"
+                    title="Claude is working (a sub-agent or a background command may still run)"
                     className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
                     style={{ background: 'var(--color-warning, #f59e0b)' }}
                   />

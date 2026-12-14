@@ -7,6 +7,7 @@ import {
   jarvisAsk,
   prettyModel,
   reduceEvent,
+  isWorking,
   reduceEvents,
   resultText,
   runningAgents,
@@ -336,5 +337,30 @@ describe('agentRuns', () => {
       ['Explore', 'running'],
       ['general-purpose', 'done'],
     ]);
+  });
+});
+
+describe('work that goes on after the turn ended', () => {
+  const tasks = (n: number) =>
+    ev({ type: 'system', subtype: 'background_tasks_changed', tasks: Array.from({ length: n }, (_, i) => ({ id: `t${i}` })) });
+  const done = ev({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+
+  it('counts as working while a sub-agent or background command still runs', () => {
+    const m = run([tasks(1), done]);
+    expect(m.busy).toBe(false);
+    expect(m.bgTasks).toBe(1);
+    expect(isWorking(m)).toBe(true);
+  });
+  it('stops when the last task is gone', () => {
+    const m = run([tasks(2), done, tasks(0)]);
+    expect(isWorking(m)).toBe(false);
+  });
+  it('is not working when nothing runs', () => {
+    expect(isWorking(emptyChat())).toBe(false);
+  });
+  it('forgets the tasks when the process ends or the chat closes', () => {
+    expect(run([tasks(2), ev({ type: 'jarvis', kind: 'process_exit', code: 0, during_turn: false })]).bgTasks).toBe(0);
+    expect(run([tasks(2), ev({ type: 'jarvis', kind: 'closed' })]).bgTasks).toBe(0);
+    expect(run([tasks(2), ev({ type: 'jarvis', kind: 'idle_stopped', interrupted: [] })]).bgTasks).toBe(0);
   });
 });

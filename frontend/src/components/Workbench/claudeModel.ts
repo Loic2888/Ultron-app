@@ -28,6 +28,8 @@ export interface ChatModel {
   items: Item[];
   approvals: PendingApproval[];
   busy: boolean;
+  /** Sub-agents and background commands still running after the turn ended (reported by `claude`). */
+  bgTasks: number;
   claudeSessionId: string | null;
   model: string | null;
   /** Slash commands and sub-agent types announced by Claude Code at start. */
@@ -48,6 +50,7 @@ export const emptyChat = (): ChatModel => ({
   items: [],
   approvals: [],
   busy: false,
+  bgTasks: 0,
   claudeSessionId: null,
   model: null,
   commands: [],
@@ -241,7 +244,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
       case 'process_exit': {
         const code = typeof event.code === 'number' ? event.code : null;
         const during = event.during_turn === true;
-        const next = { ...m, busy: false, approvals: [] };
+        const next = { ...m, busy: false, bgTasks: 0, approvals: [] };
         if (!during && (code === 0 || code === null)) return next;
         const detail = str(event.stderr).trim();
         return {
@@ -256,9 +259,10 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
         // Stopped for inactivity. Only worth a line when work was cut short;
         // otherwise the next message quietly resumes the conversation.
         const cut = Array.isArray(event.interrupted) ? event.interrupted.map((x) => str(x)).filter(Boolean) : [];
-        if (cut.length === 0) return m;
+        if (cut.length === 0) return { ...m, bgTasks: 0 };
         return {
           ...m,
+          bgTasks: 0,
           items: [
             ...m.items,
             notice('error', `Stopped after a long silence; unfinished background work was interrupted: ${cut.join('; ')}. Send a message to resume the conversation.`),
@@ -266,7 +270,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
         };
       }
       case 'closed':
-        return { ...m, busy: false, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
+        return { ...m, busy: false, bgTasks: 0, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
       default:
         return m;
     }
@@ -277,6 +281,9 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   }
 
   if (type === 'system') {
+    if (event.subtype === 'background_tasks_changed') {
+      return { ...m, bgTasks: Array.isArray(event.tasks) ? event.tasks.length : 0 };
+    }
     if (event.subtype === 'init') {
       const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
       return {
@@ -406,6 +413,9 @@ export const shortToolName = (name: string): string =>
 export const jarvisAsk = (name: string): string | null =>
   name.startsWith(JARVIS_PREFIX) ? (JARVIS_ASKS[shortToolName(name)] ?? shortToolName(name)) : null;
 
+
+/** The chat is doing something: answering, or a sub-agent / background command still runs. */
+export const isWorking = (m: ChatModel): boolean => m.busy || m.bgTasks > 0;
 
 /** Sub-agents working right now: `Task`/`Agent` tool calls that have no result yet. */
 export function runningAgents(m: ChatModel): number {
