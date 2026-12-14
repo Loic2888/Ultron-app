@@ -35,6 +35,9 @@ interface PollAnswer {
   ended: { ch: Channel; id: string; ended: string }[];
 }
 
+export const EVICTED_MESSAGE =
+  'This chat was closed to make room for another one (too many chats open). Open it again to pick up the conversation.';
+
 const MIN_ROUND_MS = 200; // never spin if the server answers "nothing" at once
 
 const entries = new Set<Entry>();
@@ -65,7 +68,10 @@ function dispatch(answer: PollAnswer) {
   }
   for (const gone of answer.ended ?? []) {
     for (const entry of [...entries]) {
-      if (sameThing(entry, gone.ch, gone.id)) finish(entry, new WorkspaceError(404, describeStatus(404)));
+      if (!sameThing(entry, gone.ch, gone.id)) continue;
+      // 410: freed to make room for another chat; 404: the server forgot it.
+      if (gone.ended === 'evicted') finish(entry, new WorkspaceError(410, EVICTED_MESSAGE));
+      else finish(entry, new WorkspaceError(404, describeStatus(404)));
     }
   }
 }

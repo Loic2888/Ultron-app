@@ -208,8 +208,8 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    d'inactivité (le minuteur repart à chaque évènement du processus ; tant que `claude` signale un
    sous-agent ou une commande de fond en cours — évènement `background_tasks_changed` — la fenêtre
    reste en vie, jusqu'à 2 h de silence ; arrêtée avec du travail en cours, le chat l'indique et le
-   journal le consigne) et repris par `--resume` ; 6 sessions max (la plus ancienne
-   inactive est libérée au besoin). Les évènements restent en mémoire serveur :
+   journal le consigne) et repris par `--resume` ; 16 sessions max par défaut (`OPENJARVIS_MAX_CHATS`, 2 à 64 ; la plus ancienne
+   inactive est libérée au besoin ; le hub la signale `evicted` et l'écran ne la rouvre pas tout seul : sinon les fenêtres s'évinçaient en boucle dès la 7e). Les évènements restent en mémoire serveur :
    un rechargement de page ne perd rien. Transport : HTTP (un POST par action +
    un flux JSON-lignes `GET .../events?after=N`), pas de WebSocket (le relais
    WSL/Windows en bloquait un). Permissions : `claude` envoie `can_use_tool`,
