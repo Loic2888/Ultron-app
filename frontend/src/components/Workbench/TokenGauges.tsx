@@ -133,9 +133,10 @@ export function TokenGauges() {
       }}
       aria-label="Subscription usage"
     >
+      {/* The dials themselves are the handle: nothing extra to aim at. */}
       <div
-        className="pointer-events-auto cursor-grab active:cursor-grabbing select-none flex items-center justify-center rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/50"
-        style={{ touchAction: 'none', width: 56, height: 16 }}
+        className="pointer-events-auto cursor-grab active:cursor-grabbing select-none flex flex-col items-center rounded-2xl focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/50"
+        style={{ touchAction: 'none' }}
         title="Drag to move · arrow keys move (Shift: faster) · double-click or Home to reset"
         role="button"
         tabIndex={0}
@@ -148,10 +149,9 @@ export function TokenGauges() {
         onDoubleClick={() => commit(ORIGIN)}
         onKeyDown={onKey}
       >
-        <span aria-hidden="true" className="block rounded-full" style={{ width: 28, height: 4, background: 'rgba(255,255,255,0.28)' }} />
+        <Dial label="Session 5h" win={usage?.fiveHour ?? null} />
+        <Dial label="Weekly 7d" win={usage?.sevenDay ?? null} />
       </div>
-      <Dial label="Session 5h" win={usage?.fiveHour ?? null} />
-      <Dial label="Weekly 7d" win={usage?.sevenDay ?? null} />
     </aside>
   );
 }
