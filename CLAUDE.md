@@ -407,7 +407,7 @@ pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3
 `GET /v1/artifacts/{id}/export?format=&version=&sheet=` (pièce jointe, nom de fichier nettoyé) :
 `html` → .html : **une page enveloppe qui met la page dans un cadre `sandbox="allow-scripts"`** (srcdoc échappé, avec la **même politique** que dans l'écran, texte gardé égal à celui du front par un test) : une politique dans un `<meta>` n'arrête pas une page qui se redirige elle-même (`location=`, `meta refresh`), le cadre si ; essayé en `file://` avec un faux serveur extérieur sur 8 pages piégées (navigation, refresh, `top.location`, `window.open`, formulaire, lien, ressources) : rien reçu, et un script légitime tourne ; le même fichier part sur Drive, `markdown` → .md, `csv` →
 .csv ou .xlsx, `json` → .json (ou .xlsx si liste d'objets), `sheets` → .xlsx (tous les onglets, titres
-remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Partager = outil Ultron `artifact_share`,
+remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Tout CSV écrit par l'app** (export, fichier envoyé sur Drive) passe par `csv_cell` : une cellule qui commence par `=`, `+`, `-`, `@` (et n'est pas un simple nombre) reçoit une apostrophe devant, car Excel et Sheets calculent ces cellules à l'ouverture d'un CSV (`=HYPERLINK(...)`) ; dans un .xlsx exporté la cellule reste du texte. **Partager = outil Ultron `artifact_share`,
 sensible** (carte Accepter/Refuser, jeton à usage unique lié à *cet* appel : `id` **et** `version`
 obligatoires, la carte montre le fichier, sa taille, son sha256 et le début du texte) : une fenêtre Claude
 Code ouverte par le pont d'écran dépose le fichier dans **Google Drive** par le connecteur (privé, pas

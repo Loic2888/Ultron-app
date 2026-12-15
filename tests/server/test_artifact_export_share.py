@@ -60,7 +60,9 @@ def test_each_type_exports_in_its_own_formats():
 def test_a_csv_is_a_csv_and_a_workbook():
     made = artifacts.create("Cas", "csv", "Cas;Statut\nLogin;OK\n")
     data, name, _ = artifacts.export(made["id"], "csv")
-    assert data == b"Cas;Statut\nLogin;OK\n" and name == "Cas.csv"
+    assert (
+        data.decode().splitlines() == ["Cas;Statut", "Login;OK"] and name == "Cas.csv"
+    )
     book, name, media = artifacts.export(made["id"], "xlsx")
     assert name == "Cas.xlsx" and "spreadsheetml" in media
     (sheet,) = xlsx.read_workbook(
@@ -400,3 +402,44 @@ def test_the_share_is_in_the_journal_with_its_title_and_never_its_content(monkey
         "Mon titre" in e["message"] and "version 1" in e["message"] for e in logs
     )
     assert not any("confidentiel" in e["message"] for e in logs)
+
+
+# ---- a CSV must not carry a formula for the spreadsheet that opens it --------
+
+
+def test_cells_that_a_spreadsheet_would_calculate_get_a_quote():
+    for risky in (
+        '=HYPERLINK("http://x.invalid","clic")',
+        "+SUM(A1)",
+        "-2+3",
+        "@cmd",
+        "=1+1",
+    ):
+        assert artifacts.csv_cell(risky) == "'" + risky
+    for fine in ("-12", "+3,5", "12%", "-0.5", "texte", "", "a=b", "x-y", None):
+        assert artifacts.csv_cell(fine) == ("" if fine is None else fine)
+
+
+def test_a_csv_export_never_carries_a_formula():
+    made = artifacts.create(
+        "Evil", "csv", 'a;b\n"=HYPERLINK(""http://x.invalid"")";2\n-5;ok\n'
+    )
+    data, _, _ = artifacts.export(made["id"], "csv")
+    text = data.decode("utf-8")
+    assert text.splitlines()[0] == "a;b"  # the separator is kept
+    assert "'=HYPERLINK" in text and "\n-5;ok" in text.replace("\r\n", "\n")
+    sheets = artifacts.create(
+        "Feuilles",
+        "sheets",
+        json.dumps(
+            {"sheets": [{"name": "s", "columns": ["a"], "rows": [["=1+1"], ["fine"]]}]}
+        ),
+    )
+    csv_text = artifacts.export(sheets["id"], "csv")[0].decode("utf-8-sig")
+    assert csv_text.splitlines() == ["a", "'=1+1", "fine"]
+
+
+def test_what_goes_to_drive_as_csv_has_no_formula_either():
+    made = artifacts.create("Evil", "csv", "a,b\n=1+1,2\n")
+    _art, _name, media, text = itg.artifact_share_content(made["id"], 1)
+    assert media == "text/csv" and "'=1+1" in text

@@ -456,11 +456,11 @@ def _share_content(art: dict[str, Any], sheet: Any) -> tuple[str, str, str]:
     if kind in ("html", "markdown", "csv", "json"):
         ext = artifacts.TYPES[kind] if kind != "markdown" else "md"
         # The page goes in its own sandboxed frame: a Drive file has no app around it.
-        text = (
-            artifacts.standalone_html(art["content"])
-            if kind == "html"
-            else art["content"]
-        )
+        text = art["content"]
+        if kind == "html":
+            text = artifacts.standalone_html(text)
+        elif kind == "csv":
+            text = artifacts.safe_csv(text)
         return f"{stem}.{ext}", artifacts.MIME[ext].split(";")[0], text
     sheets = artifacts.sheets_of(art)
     index = 0 if sheet in (None, "") else int(sheet)

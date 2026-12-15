@@ -496,11 +496,43 @@ def file_stem(title: str) -> str:
     return stem[:80] or "artifact"
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)?%?")
+
+
+def csv_cell(value: Any) -> str:
+    """A cell as a CSV file may carry it: never something a spreadsheet would run.
+
+    Excel and Sheets calculate a cell that starts with ``=``, ``+``, ``-`` or ``@``
+    when a CSV is opened (``=HYPERLINK(...)``, ``=cmd|...``). Such a cell gets a
+    leading quote, which is the usual remedy; a plain number (``-12``, ``+3,5``) is
+    left as it is.
+    """
+    text = "" if value is None else str(value)
+    if text.startswith(_FORMULA_START) and not _NUMBER.fullmatch(text.strip()):
+        return "'" + text
+    return text
+
+
 def _csv_text(columns: list[str], rows: list[list[str]]) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow(columns)
-    writer.writerows(rows)
+    writer.writerow([csv_cell(c) for c in columns])
+    writer.writerows([[csv_cell(c) for c in row] for row in rows])
+    return out.getvalue()
+
+
+def safe_csv(text: str) -> str:
+    """A CSV text with every cell made safe, keeping its separator."""
+    first = text.split("\n", 1)[0]
+    sep = max((",", ";", "\t"), key=first.count)
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=sep, lineterminator="\r\n")
+    try:
+        for row in csv.reader(io.StringIO(text), delimiter=sep):
+            writer.writerow([csv_cell(c) for c in row])
+    except csv.Error as exc:
+        raise ArtifactError(f"This CSV cannot be read: {exc}.") from None
     return out.getvalue()
 
 
@@ -555,6 +587,8 @@ def export(
     name = f"{file_stem(art['title'])}.{fmt}"
     if kind == "html":
         return standalone_html(art["content"]).encode("utf-8"), name, MIME[fmt]
+    if kind == "csv" and fmt == "csv":
+        return safe_csv(art["content"]).encode("utf-8"), name, MIME["csv"]
     if kind == "markdown" or kind == fmt:
         return art["content"].encode("utf-8"), name, MIME[fmt]
     sheets = sheets_of(art)
