@@ -32,7 +32,8 @@ export function RepoSwitcher() {
     });
   const waitingFor = (repoPath: string) => repoChats(repoPath).some((k) => (chatStates[k]?.model.approvals.length ?? 0) > 0);
   // Green: a window of this repo finished and waits for the user (kept by the chat store).
-  const finishedIn = (repoPath: string) => repoChats(repoPath).some((k) => !!chatStates[k]?.finished);
+  const finishedKeys = useClaude((s) => s.finished);
+  const finishedIn = (repoPath: string) => repoChats(repoPath).some((k) => !!finishedKeys[k]);
   const [branches, setBranches] = useState<Record<string, string | null>>({});
   const rootRef = useRef<HTMLDivElement | null>(null);
 

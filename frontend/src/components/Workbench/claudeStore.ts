@@ -12,6 +12,7 @@ import { parseUnifiedWindows } from '../../lib/planUsage';
 import { useAppStore } from '../../lib/store';
 import { WorkspaceError } from '../../lib/workspaceApi';
 import { emptyChat, isWorking, reduceEvents, type ChatModel } from './claudeModel';
+import { loadFinished, saveFinished, type Finished } from './finishedDots';
 import { loadRules, saveRules } from './customRules';
 
 const STORAGE_KEY = 'openjarvis.workbench.chats';
@@ -35,8 +36,6 @@ export interface ChatState {
   startedAt: number | null;
   /** A message or an answer is being sent (disables the buttons briefly). */
   sending: boolean;
-  /** The chat finished its work and waits for the user (green dot); cleared when it works again. */
-  finished: boolean;
 }
 
 interface Saved {
@@ -69,6 +68,8 @@ const messageOf = (err: unknown, fallback: string): string =>
 
 interface Store {
   chats: Record<string, ChatState>;
+  /** Windows that finished and wait for the user (green dot), kept while the app window is open (a reload keeps it, closing the app clears it). */
+  finished: Finished;
   open: (key: string, cwd: string, kind?: ChatKind) => Promise<void>;
   reconnect: (key: string) => Promise<void>;
   send: (key: string, text: string, images?: api.ImageAttachment[], files?: api.FileAttachment[]) => Promise<void>;
@@ -91,6 +92,16 @@ export const useClaude = create<Store>((set, get) => {
   const initialRules = loadRules();
   const patch = (key: string, p: Partial<ChatState>) =>
     set((s) => (s.chats[key] ? { chats: { ...s.chats, [key]: { ...s.chats[key], ...p } } } : s));
+
+  const markFinished = (key: string, on: boolean) => {
+    const cur = get().finished;
+    if (!!cur[key] === on) return;
+    const next = { ...cur };
+    if (on) next[key] = true;
+    else delete next[key];
+    set({ finished: next });
+    saveFinished(next);
+  };
 
   const remember = (key: string) => {
     const c = get().chats[key];
@@ -118,22 +129,25 @@ export const useClaude = create<Store>((set, get) => {
       }
     }
     const before = chat.model.claudeSessionId;
-    // Kept here, not in a component: a page change or a hidden repo must not lose
-    // the green dot. Events are folded one by one so a quick turn that arrives in a
-    // single batch still counts. The very first batch is the history replayed after
-    // a reload: it never lights the dot.
+    // Kept here, not in a component, and saved for the open app window: a page change, a
+    // hidden repo or a reload must not lose the green dot. Events are folded one by
+    // one so a quick turn that arrives in a single batch still counts. The very
+    // first batch is the history replayed after a reload: it changes nothing, except
+    // that a chat found in the middle of a turn is not "finished".
     const replay = chat.model.lastSeq === -1;
     let model = chat.model;
-    let finished = chat.finished;
+    let finished = !!get().finished[key];
     for (const e of events) {
       const was = isWorking(model);
       model = reduceEvents(model, [e]);
       const now = isWorking(model);
-      if (!replay && was && !now) finished = true;
+      if (replay) continue;
+      if (was && !now) finished = true;
       else if (now) finished = false;
     }
-    if (replay && !isWorking(model)) finished = false;
-    patch(key, { model, finished });
+    if (replay && isWorking(model)) finished = false;
+    patch(key, { model });
+    markFinished(key, finished);
     if (model.claudeSessionId !== before) remember(key);
   };
 
@@ -183,6 +197,7 @@ export const useClaude = create<Store>((set, get) => {
 
   return {
     chats: {},
+    finished: loadFinished(),
     rules: initialRules,
 
     setRules: async (rules) => {
@@ -236,7 +251,6 @@ export const useClaude = create<Store>((set, get) => {
               effort: existing?.effort ?? saved?.effort ?? null,
               startedAt: existing?.startedAt ?? null,
               sending: false,
-              finished: false,
             },
           },
         }));
@@ -311,11 +325,12 @@ export const useClaude = create<Store>((set, get) => {
       const { [key]: _gone, ...rest } = readSaved();
       void _gone;
       writeSaved(rest);
+      markFinished(key, false);
       const old = chat.sessionId;
       set((s) => ({
         chats: {
           ...s.chats,
-          [key]: { ...chat, sessionId: null, model: emptyChat(), status: 'starting', error: '', startedAt: null, finished: false },
+          [key]: { ...chat, sessionId: null, model: emptyChat(), status: 'starting', error: '', startedAt: null },
         },
       }));
       if (old) await api.closeSession(old).catch(() => undefined);
@@ -387,6 +402,7 @@ export const useClaude = create<Store>((set, get) => {
       const { [key]: _gone, ...rest } = readSaved();
       void _gone;
       writeSaved(rest);
+      markFinished(key, false);
       set((s) => {
         const { [key]: _removed, ...others } = s.chats;
         void _removed;
