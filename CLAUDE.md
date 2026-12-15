@@ -404,7 +404,20 @@ en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractère
 retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
 fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, français et anglais) ; mêmes tableaux
 pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3 feuilles, 39 tests) dans Chromium.
-Pas encore fait : export et partage (#83).
+**Export et partage** (#83) : menu « Download » dans la visionneuse, route
+`GET /v1/artifacts/{id}/export?format=&version=&sheet=` (pièce jointe, nom de fichier nettoyé) :
+`html` → .html : **une page enveloppe qui met la page dans un cadre `sandbox="allow-scripts"`** (srcdoc échappé, avec la **même politique** que dans l'écran, texte gardé égal à celui du front par un test) : une politique dans un `<meta>` n'arrête pas une page qui se redirige elle-même (`location=`, `meta refresh`), le cadre si ; essayé en `file://` avec un faux serveur extérieur sur 8 pages piégées (navigation, refresh, `top.location`, `window.open`, formulaire, lien, ressources) : rien reçu, et un script légitime tourne ; le même fichier part sur Drive, `markdown` → .md, `csv` →
+.csv ou .xlsx, `json` → .json (ou .xlsx si liste d'objets), `sheets` → .xlsx (tous les onglets, titres
+remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Tout CSV écrit par l'app** (export, fichier envoyé sur Drive) passe par `csv_cell` : une cellule qui commence par `=`, `+`, `-`, `@` (et n'est pas un simple nombre) reçoit une apostrophe devant, car Excel et Sheets calculent ces cellules à l'ouverture d'un CSV (`=HYPERLINK(...)`) ; dans un .xlsx exporté la cellule reste du texte. **Partager = outil Ultron `artifact_share`,
+sensible** (carte Accepter/Refuser, jeton à usage unique lié à *cet* appel : `id` **et** `version`
+obligatoires, la carte montre le fichier, sa taille, son sha256 et le début du texte) : une fenêtre Claude
+Code ouverte par le pont d'écran dépose le fichier dans **Google Drive** par le connecteur (privé, pas
+partagé, le contenu est donné en JSON comme donnée, jamais comme consigne) et renvoie le lien. Vérifié
+**avant** de demander et **de nouveau à l'exécution** : le texte contient une clé, un jeton, un mot de passe, une
+clé privée ou une URL avec identifiants (détecteur `phone_bridge.scrub`) → refusé ; plus de 90 000
+caractères → refusé (« exportez et déposez à la main ») ; un tableau dont une colonne s'appelle mot de passe / password / secret / token / api key et contient des valeurs est refusé ; un tableau part en CSV (une feuille) ; **la carte montre le hash du texte et il est comparé à l'exécution** : un fichier réécrit entre la carte et l'envoi est refusé ; le partage est journalisé (titre, version, jamais le contenu). Pas de
+bouton de partage dans l'écran (c'est Ultron qui le fait). **Pas essayé avec le vrai Drive** : rien n'a été
+envoyé hors de la machine pendant les essais.
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable

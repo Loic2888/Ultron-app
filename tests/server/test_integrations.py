@@ -17,6 +17,7 @@ SENSITIVE = (
     "github_create_pr",
     "mail_send",
     "calendar_create_event",
+    "artifact_share",
 )
 SAFE = ("github_overview", "github_list", "github_pr", "ask_connectors")
 

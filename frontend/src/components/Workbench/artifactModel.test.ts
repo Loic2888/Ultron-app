@@ -7,6 +7,8 @@ import {
   buildSrcdoc,
   artifactFromResult,
   csvTable,
+  exportChoices,
+  filenameFromDisposition,
   isArtifactTool,
   jsonTable,
   filterRows,
@@ -193,5 +195,27 @@ describe('sorting and filtering', () => {
   });
   it('does not match across two cells', () => {
     expect(filterRows([['ab', 'cd']], 'bc')).toEqual([]);
+  });
+});
+
+describe('export', () => {
+  it('offers what the server accepts for each type', () => {
+    expect(exportChoices('html').map((c) => c.format)).toEqual(['html']);
+    expect(exportChoices('markdown').map((c) => c.format)).toEqual(['md']);
+    expect(exportChoices('csv').map((c) => c.format)).toEqual(['csv', 'xlsx']);
+    expect(exportChoices('json').map((c) => c.format)).toEqual(['json']);
+    expect(exportChoices('json', [], true).map((c) => c.format)).toEqual(['json', 'xlsx']);
+    expect(exportChoices('nope')).toEqual([]);
+  });
+  it('gives a spreadsheet its workbook and one CSV per sheet', () => {
+    const choices = exportChoices('sheets', ['Recette', 'Synthèse']);
+    expect(choices.map((c) => [c.format, c.sheet])).toEqual([['xlsx', undefined], ['csv', 0], ['csv', 1]]);
+    expect(choices[2].label).toBe('CSV: Synthèse');
+  });
+  it('reads the file name of a download', () => {
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''Recette-CRM-Synth%C3%A8se.csv", 'x')).toBe('Recette-CRM-Synthèse.csv');
+    expect(filenameFromDisposition('attachment; filename="a.csv"', 'x')).toBe('a.csv');
+    expect(filenameFromDisposition(null, 'fallback.bin')).toBe('fallback.bin');
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A", 'f')).toBe('f');
   });
 });
