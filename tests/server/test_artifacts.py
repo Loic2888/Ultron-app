@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import subprocess
 import sys
 
@@ -101,6 +102,75 @@ def test_title_is_cleaned_and_clipped():
     made = artifacts.create("a\nb\x07c" + "z" * 300, "csv", "x")
     assert "\n" not in made["title"] and "\x07" not in made["title"]
     assert len(made["title"]) == artifacts.MAX_TITLE
+
+
+# ---- several writers at once ------------------------------------------------------
+
+
+def _update_worker(barrier, results, artifact_id, n):
+    barrier.wait()
+    try:
+        artifacts.update(artifact_id, f"a,b\n{n},1")
+        results.put("ok")
+    except Exception as exc:  # noqa: BLE001 - the test reports whatever happened
+        results.put(repr(exc))
+
+
+def _create_worker(barrier, results, n):
+    barrier.wait()
+    try:
+        artifacts.create(f"t{n}", "csv", "a")
+        results.put("ok")
+    except artifacts.ArtifactError as exc:
+        results.put("refused" if "Too many" in str(exc) else repr(exc))
+    except Exception as exc:  # noqa: BLE001
+        results.put(repr(exc))
+
+
+def _run_together(target, count, *extra):
+    """Start `count` processes at the same instant; return what each one said."""
+    ctx = multiprocessing.get_context("fork")
+    barrier, results = ctx.Barrier(count), ctx.Queue()
+    procs = [
+        ctx.Process(target=target, args=(barrier, results, *extra, n))
+        for n in range(count)
+    ]
+    for proc in procs:
+        proc.start()
+    said = [results.get(timeout=60) for _ in procs]
+    for proc in procs:
+        proc.join(timeout=30)
+    return said
+
+
+def _update_target(barrier, results, artifact_id, n):
+    _update_worker(barrier, results, artifact_id, n)
+
+
+def test_simultaneous_updates_lose_no_version():
+    a = artifacts.create("T", "csv", "a,b")
+    workers = 4
+    assert _run_together(_update_target, workers, a["id"]) == ["ok"] * workers
+    meta = artifacts.read(a["id"])
+    assert meta["version"] == workers + 1
+    assert meta["versions"] == list(range(1, workers + 2))
+    contents = {artifacts.read(a["id"], v)["content"] for v in meta["versions"]}
+    assert len(contents) == workers + 1  # nothing overwrote anything
+
+
+def test_simultaneous_creations_respect_the_cap(monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_ARTIFACTS", 5)
+    for n in range(3):
+        artifacts.create(f"seed{n}", "csv", "a")  # 2 places left
+    said = _run_together(_create_worker, 8)
+    assert sorted(said) == ["ok", "ok"] + ["refused"] * 6
+    assert len(artifacts.list_all()) == 5
+
+
+def test_a_trailing_newline_is_not_a_valid_id():
+    made = artifacts.create("T", "csv", "x")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.read(made["id"] + "\n")
 
 
 # ---- the MCP tools -------------------------------------------------------------
@@ -295,3 +365,13 @@ def test_routes_need_the_gates():
         ).status_code
         == 403
     )
+
+
+def test_only_the_four_tools_skip_the_approval_card():
+    allowed = {artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS}
+    assert allowed == {
+        "mcp__artifacts__artifact_create",
+        "mcp__artifacts__artifact_update",
+        "mcp__artifacts__artifact_list",
+        "mcp__artifacts__artifact_read",
+    }

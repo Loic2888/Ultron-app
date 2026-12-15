@@ -14,11 +14,14 @@ This module is the only place that writes the store, and it enforces the limits.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -45,8 +48,25 @@ def root() -> Path:
     return config_dir() / "artifacts"
 
 
+@contextlib.contextmanager
+def _locked():
+    """One writer at a time, across processes (the windows and the app).
+
+    Without it two updates of the same artifact both read version N and both write
+    N+1: one is lost without a trace, and the count of artifacts can pass its cap.
+    """
+    base = root()
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base / ".lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _dir(artifact_id: str) -> Path:
-    if not isinstance(artifact_id, str) or not ID_RE.match(artifact_id):
+    if not isinstance(artifact_id, str) or not ID_RE.fullmatch(artifact_id):
         raise ArtifactError("Unknown artifact id.")
     return root() / artifact_id
 
@@ -76,9 +96,15 @@ def _check_content(kind: str, content: Any) -> str:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    # A name of its own for each writer: two of them must never share a temp file.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _read_meta(artifact_id: str) -> dict[str, Any]:
@@ -123,54 +149,57 @@ def create(
         raise ArtifactError(f"Unknown type {kind!r}. Use one of: {', '.join(TYPES)}.")
     clean = _clean_title(title)
     text = _check_content(kind, content)
-    base = root()
-    base.mkdir(parents=True, exist_ok=True)
-    if sum(1 for p in base.iterdir() if ID_RE.match(p.name)) >= MAX_ARTIFACTS:
-        raise ArtifactError(
-            f"Too many artifacts (at most {MAX_ARTIFACTS}). Update an existing one."
-        )
-    artifact_id = f"a-{secrets.token_hex(6)}"
-    folder = _dir(artifact_id)
-    folder.mkdir()
-    now = time.time()
-    meta = {
-        "id": artifact_id,
-        "title": clean,
-        "type": kind,
-        "repo": repo or None,
-        "window": window or None,
-        "created_at": now,
-        "updated_at": now,
-        "version": 1,
-        "versions": [1],
-        "size": len(text.encode("utf-8")),
-    }
-    _write_atomic(_file(artifact_id, kind, 1), text)
-    _write_atomic(folder / "meta.json", json.dumps(meta))
+    with _locked():
+        base = root()
+        if sum(1 for p in base.iterdir() if ID_RE.fullmatch(p.name)) >= MAX_ARTIFACTS:
+            raise ArtifactError(
+                f"Too many artifacts (at most {MAX_ARTIFACTS}). Update an existing one."
+            )
+        artifact_id = f"a-{secrets.token_hex(6)}"
+        folder = _dir(artifact_id)
+        folder.mkdir()
+        now = time.time()
+        meta = {
+            "id": artifact_id,
+            "title": clean,
+            "type": kind,
+            "repo": repo or None,
+            "window": window or None,
+            "created_at": now,
+            "updated_at": now,
+            "version": 1,
+            "versions": [1],
+            "size": len(text.encode("utf-8")),
+        }
+        _write_atomic(_file(artifact_id, kind, 1), text)
+        _write_atomic(folder / "meta.json", json.dumps(meta))
     return _public(meta)
 
 
 def update(
     artifact_id: str, content: str, title: Optional[str] = None
 ) -> dict[str, Any]:
-    meta = _read_meta(artifact_id)
-    kind = str(meta.get("type"))
-    if kind not in TYPES:
-        raise ArtifactError("Unknown artifact id.")
-    text = _check_content(kind, content)
-    version = int(meta.get("version") or 0) + 1
-    _write_atomic(_file(artifact_id, kind, version), text)
-    versions = [int(v) for v in meta.get("versions") or []] + [version]
-    for old in versions[:-MAX_VERSIONS]:
-        _file(artifact_id, kind, old).unlink(missing_ok=True)
-    meta.update(
-        title=_clean_title(title) if title else meta.get("title"),
-        updated_at=time.time(),
-        version=version,
-        versions=versions[-MAX_VERSIONS:],
-        size=len(text.encode("utf-8")),
-    )
-    _write_atomic(_dir(artifact_id) / "meta.json", json.dumps(meta))
+    with _locked():
+        meta = _read_meta(artifact_id)
+        kind = str(meta.get("type"))
+        if kind not in TYPES:
+            raise ArtifactError("Unknown artifact id.")
+        text = _check_content(kind, content)
+        version = int(meta.get("version") or 0) + 1
+        _write_atomic(_file(artifact_id, kind, version), text)
+        versions = [int(v) for v in meta.get("versions") or []] + [version]
+        meta.update(
+            title=_clean_title(title) if title else meta.get("title"),
+            updated_at=time.time(),
+            version=version,
+            versions=versions[-MAX_VERSIONS:],
+            size=len(text.encode("utf-8")),
+        )
+        # The meta is written first: a stop in between leaves spare files, never a
+        # meta that points to files that are gone.
+        _write_atomic(_dir(artifact_id) / "meta.json", json.dumps(meta))
+        for old in versions[:-MAX_VERSIONS]:
+            _file(artifact_id, kind, old).unlink(missing_ok=True)
     return _public(meta)
 
 
@@ -180,7 +209,7 @@ def list_all() -> list[dict[str, Any]]:
         return []
     found = []
     for path in base.iterdir():
-        if not ID_RE.match(path.name):
+        if not ID_RE.fullmatch(path.name):
             continue
         try:
             found.append(_public(_read_meta(path.name)))

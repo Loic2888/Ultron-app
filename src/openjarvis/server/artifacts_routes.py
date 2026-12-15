@@ -27,7 +27,10 @@ class UpdateBody(BaseModel):
 
 
 def _bad(exc: artifacts.ArtifactError) -> HTTPException:
-    missing = "Unknown artifact" in str(exc) or "No such version" in str(exc)
+    missing = any(
+        text in str(exc)
+        for text in ("Unknown artifact", "No such version", "missing on disk")
+    )
     return HTTPException(status_code=404 if missing else 400, detail=str(exc))
 
 

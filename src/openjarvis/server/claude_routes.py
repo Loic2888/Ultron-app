@@ -669,9 +669,9 @@ class Session:
                             },
                         )
                         return
-                if self.kind == "code" and str(req.get("tool_name") or "").startswith(
-                    artifacts_mcp.PREFIX
-                ):
+                if self.kind == "code" and req.get("tool_name") in {
+                    artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS
+                }:
                     # The artifact tools only write the private artifact store
                     # (size and count limits enforced in artifacts.py).
                     await self._reply(
