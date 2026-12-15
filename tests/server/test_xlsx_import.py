@@ -501,3 +501,45 @@ def test_a_sheet_with_more_elements_than_we_read_is_cut_short_and_said_so(tmp_pa
         and result["truncated"] is True
         and 0 < result["rows"] < 400
     )
+
+
+def test_a_lot_of_text_between_tags_is_read_in_linear_time(tmp_path):
+    """Line breaks or `&amp;` by the million used to be glued piece to piece (quadratic)."""
+    newlines = "\n" * 1_500_000
+    amps = "&amp;" * 600_000
+    row = '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+    one_more = "<row><c><v>1</v></c><c><v>2</v></c></row>"
+    cases = {
+        "after.xlsx": (f"{row}{one_more}</sheetData>{newlines}", {}),
+        "inside_t.xlsx": (
+            f'<row><c t="inlineStr"><is><t>{amps}</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>{one_more}</sheetData>',
+            {},
+        ),
+        "styles.xlsx": (
+            f"{row}{one_more}</sheetData>",
+            {
+                "xl/styles.xml": f'<?xml version="1.0"?><styleSheet xmlns="{MAIN_NS}">{newlines}</styleSheet>'.encode()
+            },
+        ),
+    }
+    for name, (rows, extra) in cases.items():
+        xml = f'<?xml version="1.0"?><worksheet xmlns="{MAIN_NS}"><sheetData>{rows}</worksheet>'
+        path = tmp_path / name
+        path.write_bytes(raw_book(xml, extra))
+        result = _probe(path, 600_000_000)
+        assert result["ok"] is True, (name, result)
+        assert result["s"] < 8, (name, result)
+
+
+def test_the_text_of_a_cell_is_clipped_not_kept_whole():
+    from openjarvis.server import xlsx as x
+
+    big = "w" * (x.MAX_TEXT + 5000)
+    rows = (
+        '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+        f'<row><c t="inlineStr"><is><t>{big}</t></is></c><c><v>2</v></c></row>'
+    )
+    (sheet,) = xlsx.read_workbook(
+        raw_book(sheet_xml(rows)), max_sheets=5, max_rows=10, max_cols=10, max_cell=100
+    )
+    assert sheet["rows"][0][0] == "w" * 100

@@ -48,6 +48,10 @@ MAX_SMALL_ELEMENTS = 200_000  # workbook, styles and relations
 # The only elements a parent keeps: everything else is seen as an event, used and
 # dropped, so what a part holds in memory does not grow with the size of the part.
 CELL_PARTS = frozenset({"v", "f", "is", "t", "r"})
+# The only elements whose text is read, and how much of it is kept (a text is gathered
+# in pieces and joined once: gluing piece to piece again and again is quadratic).
+TEXT_TAGS = frozenset({"t", "v", "f"})
+MAX_TEXT = 1_000_000
 PREAMBLE_MAX = 20  # title lines kept above a table
 MAX_COL_INDEX = 20_000  # wider than any real sheet; also guards a bad `r="ZZZZZ1"`
 
@@ -131,6 +135,8 @@ def _stream(reader: _Reader, attach: Optional[frozenset[str]] = None, limit: int
     parser.StartDoctypeDeclHandler = _no_entities
     parser.EntityDeclHandler = _no_entities
     stack: list[_El] = []
+    pieces: list[Optional[list[str]]] = []  # text pieces of each open element, or None
+    sizes: list[int] = []
     out: list[tuple[str, _El]] = []
     count = 0
 
@@ -139,20 +145,29 @@ def _stream(reader: _Reader, attach: Optional[frozenset[str]] = None, limit: int
         count += 1
         if limit and count > limit:
             raise _TooMany("This part of the file has too many elements.")
+        local = name.rpartition(" ")[2]
         el = _El(_qname(name), {_qname(k): v for k, v in attrs.items()})
-        if stack and (attach is None or name.rpartition(" ")[2] in attach):
+        if stack and (attach is None or local in attach):
             stack[-1].children.append(el)
         stack.append(el)
+        pieces.append([] if local in TEXT_TAGS else None)
+        sizes.append(0)
         out.append(("start", el))
 
     def end(_name: str) -> None:
-        out.append(("end", stack.pop()))
+        el = stack.pop()
+        gathered, _size = pieces.pop(), sizes.pop()
+        if gathered:
+            el.text = "".join(gathered)[:MAX_TEXT]
+        out.append(("end", el))
 
     def chars(data: str) -> None:
-        if stack:
-            top = stack[-1]
-            top.text = data if top.text is None else top.text + data
+        if pieces and pieces[-1] is not None and sizes[-1] < MAX_TEXT:
+            pieces[-1].append(data)
+            sizes[-1] += len(data)
 
+    parser.buffer_text = True
+    parser.buffer_size = 1 << 16
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = chars

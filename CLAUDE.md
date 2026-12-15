@@ -395,7 +395,9 @@ pour une feuille (elle est alors coupée et le dit), 3 millions pour les textes 
 workbook, styles et relations (fichier refusé) ; essayé avec 300 000 lignes, 2,5 millions de balises vides après
 la feuille, 1 million de `<si/>` ou de balises dans les styles, dans 600 Mo de mémoire virtuelle ; une feuille de
 1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 1 million de cellules ou 200 000
-lignes et le dit), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
+lignes et le dit ; le texte entre balises n'est gardé que pour `t`, `v`, `f`, ramassé par morceaux et collé une
+seule fois (le coller morceau après morceau était quadratique : 81 Ko de sauts de ligne bloquaient la lecture des
+heures), 1 million de caractères au plus par élément), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
 60 Mo, tout `DOCTYPE` ou entité XML refusé par le parseur lui-même (n'importe où dans le fichier) ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
 en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractères par cellule, 2 Mo (des lignes sont
 retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
