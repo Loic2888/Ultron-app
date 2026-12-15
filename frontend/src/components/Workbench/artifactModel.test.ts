@@ -64,6 +64,12 @@ describe('tables', () => {
   it('keeps the cells of a line that is longer than the header', () => {
     expect(csvTable('a,b\n1,2,3,4')).toEqual({ columns: ['a', 'b', '', ''], rows: [['1', '2', '3', '4']] });
   });
+  it('reads a CSV of the biggest size the server keeps (about a million short lines)', () => {
+    const text = 'a\n' + '1\n'.repeat(999_999);
+    const table = csvTable(text);
+    expect(table?.columns).toEqual(['a']);
+    expect(table?.rows).toHaveLength(999_999);
+  });
   it('makes a table of a JSON array of objects, with the union of the keys', () => {
     expect(jsonTable([{ a: 1 }, { a: 2, b: 'x' }, { b: null }])).toEqual({
       columns: ['a', 'b'],

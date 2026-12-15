@@ -103,7 +103,8 @@ export const csvTable = (text: string): Table | null => {
   const rows = parseCsv(text).filter((r) => r.some((c) => c.trim() !== ''));
   if (rows.length === 0) return null;
   // A line longer than the header keeps its extra cells, under blank headers.
-  const width = Math.max(...rows.map((r) => r.length));
+  // Not `Math.max(...rows.map(...))`: spreading 200 000 values overflows the stack.
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const columns = [...rows[0], ...Array.from({ length: width - rows[0].length }, () => '')];
   return { columns, rows: rows.slice(1) };
 };
