@@ -455,9 +455,9 @@ def _share_content(art: dict[str, Any], sheet: Any) -> tuple[str, str, str]:
     stem = artifacts.file_stem(art["title"])
     if kind in ("html", "markdown", "csv", "json"):
         ext = artifacts.TYPES[kind] if kind != "markdown" else "md"
-        # The page goes with its policy: a file on Drive is opened without our app.
+        # The page goes in its own sandboxed frame: a Drive file has no app around it.
         text = (
-            artifacts.protected_html(art["content"])
+            artifacts.standalone_html(art["content"])
             if kind == "html"
             else art["content"]
         )
@@ -736,7 +736,7 @@ def describe(name: str, args: dict[str, Any]) -> str:
             f"File {file_name}, {media}, {len(text.encode('utf-8')) // 1024 + 1} KB, "
             f"sha256 {digest}\n"
             "Goes to your Google Drive, private (not shared with anyone).\n\n"
-            + _clip(text, 400)
+            + _clip(art["content"] if art["type"] == "html" else text, 400)
         )
     if name == "git_push":
         return f"Branch {field('branch')} of {Path(field('path')).name}"

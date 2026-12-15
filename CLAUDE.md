@@ -400,7 +400,7 @@ fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, fran
 pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3 feuilles, 39 tests) dans Chromium.
 **Export et partage** (#83) : menu « Download » dans la visionneuse, route
 `GET /v1/artifacts/{id}/export?format=&version=&sheet=` (pièce jointe, nom de fichier nettoyé) :
-`html` → .html (la page précédée de notre doctype et de la **même politique de sécurité** que dans l'écran : ouverte depuis un fichier ou depuis Drive, elle ne peut rien charger de l'extérieur ; un test garde le texte de la politique égal à celui du front), `markdown` → .md, `csv` →
+`html` → .html : **une page enveloppe qui met la page dans un cadre `sandbox="allow-scripts"`** (srcdoc échappé, avec la **même politique** que dans l'écran, texte gardé égal à celui du front par un test) : une politique dans un `<meta>` n'arrête pas une page qui se redirige elle-même (`location=`, `meta refresh`), le cadre si ; essayé en `file://` avec un faux serveur extérieur sur 8 pages piégées (navigation, refresh, `top.location`, `window.open`, formulaire, lien, ressources) : rien reçu, et un script légitime tourne ; le même fichier part sur Drive, `markdown` → .md, `csv` →
 .csv ou .xlsx, `json` → .json (ou .xlsx si liste d'objets), `sheets` → .xlsx (tous les onglets, titres
 remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Partager = outil Ultron `artifact_share`,
 sensible** (carte Accepter/Refuser, jeton à usage unique lié à *cet* appel : `id` **et** `version`

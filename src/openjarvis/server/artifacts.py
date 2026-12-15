@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import html as htmllib
 import io
 import json
 import os
@@ -438,12 +439,30 @@ ARTIFACT_CSP = (
 def protected_html(html: str) -> str:
     """A page with our doctype and policy first, so it loads nothing from outside.
 
-    Opened from a file (a download, a Drive file) it has no app around it: the
-    policy must travel with it. It comes before any of the artifact's own markup.
+    This is the document shown in the app, inside a sandboxed frame of the app.
     """
     return (
         '<!doctype html><meta http-equiv="Content-Security-Policy" '
         f'content="{ARTIFACT_CSP}">{html}'
+    )
+
+
+def standalone_html(html: str) -> str:
+    """The page as a file to open or to put on Drive: the page inside a sandboxed frame.
+
+    A policy in a ``<meta>`` stops what a page *loads*, not a page that sends itself
+    elsewhere (``location=...``, ``<meta refresh>``): in the app the frame around it
+    does that, so a file brings its own frame. The frame has ``allow-scripts`` only:
+    no top navigation, no same origin, no forms, no popups. The wrapper has no
+    script of its own; the page is inside ``srcdoc``, escaped.
+    """
+    inner = htmllib.escape(protected_html(html), quote=True)
+    return (
+        '<!doctype html><meta charset="utf-8">'
+        f'<meta http-equiv="Content-Security-Policy" content="{ARTIFACT_CSP}">'
+        "<style>html,body,iframe{margin:0;border:0;width:100%;height:100%}</style>"
+        '<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" '
+        f'srcdoc="{inner}"></iframe>'
     )
 
 
@@ -535,7 +554,7 @@ def export(
         )
     name = f"{file_stem(art['title'])}.{fmt}"
     if kind == "html":
-        return protected_html(art["content"]).encode("utf-8"), name, MIME[fmt]
+        return standalone_html(art["content"]).encode("utf-8"), name, MIME[fmt]
     if kind == "markdown" or kind == fmt:
         return art["content"].encode("utf-8"), name, MIME[fmt]
     sheets = sheets_of(art)
