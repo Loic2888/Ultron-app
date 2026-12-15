@@ -4,9 +4,11 @@
 Why not a library: a spreadsheet may come from anywhere, and nothing here needs
 more than the cell values. Reading never runs anything (no macro, no formula:
 the value Excel last stored is read), refuses a file that unzips to more than
-``MAX_UNZIPPED`` bytes (zip bombs) and any XML part that declares entities
-(``<!DOCTYPE``/``<!ENTITY``: entity expansion). Writing makes a plain workbook
-(text and numbers, one worksheet per sheet).
+``MAX_UNZIPPED`` bytes (counted while reading, whatever the zip header says) and
+any XML part that declares a DOCTYPE or an entity (checked by the parser itself,
+over the whole part). A sheet is read as a stream, row by row: its size in memory
+does not depend on the size of the sheet. Writing makes a plain workbook (text and
+numbers, one worksheet per sheet).
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import re
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
-from xml.etree import ElementTree as ET
+from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 MAX_UNZIPPED = 60_000_000
@@ -35,18 +37,136 @@ class XlsxError(Exception):
     """A file that cannot be read, with a reason fit to show."""
 
 
-def _parse(zf: zipfile.ZipFile, name: str) -> Optional[ET.Element]:
+MAX_SHARED_CHARS = 40_000_000  # all the shared text of a workbook, once clipped
+MAX_SCAN_ROWS = 200_000  # a sheet is not read further: the rest is only said to exist
+MAX_SCAN_CELLS = 1_000_000  # bounds the time: about 7 seconds at the worst
+PREAMBLE_MAX = 20  # title lines kept above a table
+MAX_COL_INDEX = 20_000  # wider than any real sheet; also guards a bad `r="ZZZZZ1"`
+
+
+class _Budget:
+    """Counts what is really unzipped (a zip header can lie about its sizes)."""
+
+    def __init__(self, limit: int) -> None:
+        self.left = limit
+
+    def take(self, n: int) -> None:
+        self.left -= n
+        if self.left < 0:
+            raise XlsxError("The file unzips to too much data: refused.")
+
+
+class _Reader:
+    """A zip member read in blocks that all count against the budget."""
+
+    def __init__(self, handle: Any, budget: _Budget) -> None:
+        self.handle, self.budget = handle, budget
+
+    def read(self, n: int = -1) -> bytes:
+        chunk = self.handle.read(65536 if n is None or n < 0 else min(n, 65536))
+        self.budget.take(len(chunk))
+        return chunk
+
+
+def _no_entities(*_args: Any) -> None:
+    raise XlsxError("This file declares XML entities or a DOCTYPE: refused.")
+
+
+class _El:
+    """The few things of an XML element this reader needs (tag, attributes, text)."""
+
+    __slots__ = ("tag", "attrib", "text", "children")
+
+    def __init__(self, tag: str, attrib: dict[str, str]) -> None:
+        self.tag, self.attrib, self.text = tag, attrib, None
+        self.children: list[_El] = []
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.attrib.get(key, default)
+
+    def find(self, tag: str) -> Optional["_El"]:
+        return next((c for c in self.children if c.tag == tag), None)
+
+    def iter(self, tag: str):
+        for child in self.children:
+            if child.tag == tag:
+                yield child
+            yield from child.iter(tag)
+
+    def __iter__(self):
+        return iter(self.children)
+
+    def clear(self) -> None:
+        self.children = []
+        self.text = None
+
+
+def _qname(name: str) -> str:
+    uri, _, local = name.rpartition(" ")
+    return f"{{{uri}}}{local}" if uri else local
+
+
+def _stream(reader: _Reader):
+    """``("start" | "end", element)`` events of an XML part, read block by block.
+
+    The parser is expat itself, with a handler that refuses any DOCTYPE or entity
+    declaration wherever it is in the part.
+    """
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.StartDoctypeDeclHandler = _no_entities
+    parser.EntityDeclHandler = _no_entities
+    stack: list[_El] = []
+    out: list[tuple[str, _El]] = []
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        el = _El(_qname(name), {_qname(k): v for k, v in attrs.items()})
+        if stack:
+            stack[-1].children.append(el)
+        stack.append(el)
+        out.append(("start", el))
+
+    def end(_name: str) -> None:
+        out.append(("end", stack.pop()))
+
+    def chars(data: str) -> None:
+        if stack:
+            top = stack[-1]
+            top.text = data if top.text is None else top.text + data
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = chars
+    while True:
+        chunk = reader.read(65536)
+        try:
+            parser.Parse(chunk, not chunk)
+        except expat.ExpatError:
+            raise XlsxError("A part of this file is not valid XML.") from None
+        yield from out
+        out.clear()
+        if not chunk:
+            return
+
+
+def _events(zf: zipfile.ZipFile, budget: _Budget, name: str):
+    """The events of one member, or None if it is missing."""
     try:
-        raw = zf.read(name)
+        handle = zf.open(name)
     except KeyError:
         return None
-    head = raw[:4096].lower()
-    if b"<!doctype" in head or b"<!entity" in raw[:20000].lower():
-        raise XlsxError("This file declares XML entities: refused.")
-    try:
-        return ET.fromstring(raw)
-    except ET.ParseError:
-        raise XlsxError(f"{name} is not valid XML.") from None
+    return _stream(_Reader(handle, budget))
+
+
+def _parse(zf: zipfile.ZipFile, budget: _Budget, name: str) -> Optional[_El]:
+    """A small part (workbook, styles, relations) as one tree."""
+    stream = _events(zf, budget, name)
+    if stream is None:
+        return None
+    root = None
+    for event, elem in stream:
+        if event == "end":
+            root = elem
+    return root
 
 
 def _col_index(ref: str) -> int:
@@ -54,48 +174,67 @@ def _col_index(ref: str) -> int:
     if not letters:
         return 0
     n = 0
-    for ch in letters.group(0):
+    for ch in letters.group(0)[:6]:
         n = n * 26 + (ord(ch) - 64)
     return n - 1
 
 
-def _date_styles(zf: zipfile.ZipFile) -> set[int]:
+def _int(text: Optional[str], default: int = 0) -> int:
+    try:
+        return int(text or default)
+    except ValueError:
+        return default
+
+
+def _date_styles(zf: zipfile.ZipFile, budget: _Budget) -> set[int]:
     """Indexes of the cell styles whose number format is a date or a time."""
-    root = _parse(zf, "xl/styles.xml")
+    root = _parse(zf, budget, "xl/styles.xml")
     if root is None:
         return set()
     custom: dict[int, str] = {}
     for fmt in root.iter(f"{NS}numFmt"):
-        try:
-            custom[int(fmt.get("numFmtId", ""))] = fmt.get("formatCode", "")
-        except ValueError:
-            continue
+        custom[_int(fmt.get("numFmtId"), -1)] = fmt.get("formatCode", "")
     out: set[int] = set()
     xfs = root.find(f"{NS}cellXfs")
     for i, xf in enumerate(xfs if xfs is not None else []):
-        try:
-            fid = int(xf.get("numFmtId", "0"))
-        except ValueError:
-            continue
+        fid = _int(xf.get("numFmtId"))
         code = re.sub(r'"[^"]*"', "", custom.get(fid, ""))
         if fid in _BUILTIN_DATE or (fid in custom and _DATE_TOKENS.search(code)):
             out.add(i)
     return out
 
 
-def _shared_strings(zf: zipfile.ZipFile) -> list[str]:
-    root = _parse(zf, "xl/sharedStrings.xml")
-    if root is None:
+def _shared_strings(zf: zipfile.ZipFile, budget: _Budget, max_cell: int) -> list[str]:
+    """The shared text, each string clipped once to ``max_cell`` characters."""
+    stream = _events(zf, budget, "xl/sharedStrings.xml")
+    if stream is None:
         return []
-    return ["".join(t.text or "" for t in si.iter(f"{NS}t")) for si in root]
+    out: list[str] = []
+    total = 0
+    for event, elem in stream:
+        if event != "end" or elem.tag != f"{NS}si":
+            continue
+        text = "".join(t.text or "" for t in elem.iter(f"{NS}t"))[:max_cell]
+        total += len(text)
+        if total > MAX_SHARED_CHARS:
+            raise XlsxError("Too much text in this workbook: refused.")
+        out.append(text)
+        elem.clear()
+    return out
 
 
 def _number(text: str) -> str:
     try:
         value = float(text)
-    except ValueError:
+        if value != value or value in (float("inf"), float("-inf")):
+            return text
+        return (
+            str(int(value))
+            if value == int(value) and abs(value) < 1e15
+            else repr(value)
+        )
+    except (ValueError, OverflowError):
         return text
-    return str(int(value)) if value == int(value) and abs(value) < 1e15 else repr(value)
 
 
 def _date(text: str) -> str:
@@ -108,10 +247,10 @@ def _date(text: str) -> str:
     return moment.strftime("%Y-%m-%d %H:%M")
 
 
-def _sheet_files(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+def _sheet_files(zf: zipfile.ZipFile, budget: _Budget) -> list[tuple[str, str]]:
     """(name, path inside the zip) of each worksheet, in workbook order."""
-    book = _parse(zf, "xl/workbook.xml")
-    rels = _parse(zf, "xl/_rels/workbook.xml.rels")
+    book = _parse(zf, budget, "xl/workbook.xml")
+    rels = _parse(zf, budget, "xl/_rels/workbook.xml.rels")
     if book is None or rels is None:
         raise XlsxError("This is not a spreadsheet (no workbook found).")
     targets = {
@@ -123,6 +262,132 @@ def _sheet_files(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
         path = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
         sheets.append((sheet.get("name") or f"Sheet{len(sheets) + 1}", path))
     return sheets
+
+
+def _cell_text(
+    c: _El, strings: list[str], dates: set[int], max_cell: int
+) -> Optional[str]:
+    kind = c.get("t")
+    v = c.find(f"{NS}v")
+    if kind == "inlineStr":
+        return "".join(t.text or "" for t in c.iter(f"{NS}t"))[:max_cell]
+    if v is None or v.text is None:
+        # A formula Excel never calculated: show the formula itself.
+        f = c.find(f"{NS}f")
+        if f is None or not (f.text or "").strip():
+            return None
+        return ("=" + f.text.strip())[:max_cell]
+    if kind == "s":
+        index = _int(v.text, -1)
+        return strings[index] if 0 <= index < len(strings) else ""
+    if kind == "b":
+        return "TRUE" if v.text.strip() == "1" else "FALSE"
+    if kind in ("str", "e"):
+        return v.text[:max_cell]
+    if _int(c.get("s")) in dates:
+        return _date(v.text)[:max_cell]
+    return _number(v.text)[:max_cell]
+
+
+def _read_sheet(
+    zf: zipfile.ZipFile,
+    budget: _Budget,
+    path: str,
+    strings: list[str],
+    dates: set[int],
+    max_rows: int,
+    max_cols: int,
+    max_cell: int,
+) -> dict[str, Any]:
+    """One worksheet, read as a stream: only the kept rows are ever held in memory."""
+    stream = _events(zf, budget, path)
+    empty = {
+        "preamble": [],
+        "columns": [],
+        "rows": [],
+        "total_rows": 0,
+        "truncated": False,
+    }
+    if stream is None:
+        return empty
+    # Lines met before a row with two filled cells: a title block, or (if no such
+    # row ever comes) the whole of a one-column sheet. Only the first ones are kept.
+    before: list[list[str]] = []
+    before_count = 0
+    columns: Optional[list[str]] = None
+    kept: list[list[str]] = []
+    total = 0
+    scanned = 0
+    scanned_cells = 0
+    cells: dict[int, str] = {}
+    next_col = 0
+    sheet_data: Optional[_El] = None
+    capped = False
+    for event, elem in stream:
+        tag = elem.tag
+        if event == "start":
+            if tag == f"{NS}sheetData":
+                sheet_data = elem
+            elif tag == f"{NS}row":
+                cells, next_col = {}, 0
+            continue
+        if tag == f"{NS}c":
+            ref = elem.get("r")
+            idx = _col_index(ref) if ref else next_col
+            next_col = idx + 1
+            if idx < min(max_cols, MAX_COL_INDEX):
+                text = _cell_text(elem, strings, dates, max_cell)
+                if text is not None:
+                    cells[idx] = text
+            elem.clear()
+            scanned_cells += 1
+            if scanned_cells >= MAX_SCAN_CELLS:
+                capped = True
+                break
+        elif tag == f"{NS}row":
+            scanned += 1
+            filled = sum(1 for x in cells.values() if x.strip())
+            row = None
+            if cells:
+                width = max(cells) + 1
+                row = [cells.get(i, "") for i in range(width)]
+            elem.clear()
+            if sheet_data is not None and scanned % 500 == 0:
+                sheet_data.clear()
+            if row is not None:
+                if columns is None:
+                    if filled >= 2:
+                        columns = row
+                    elif filled:
+                        before_count += 1
+                        if len(before) <= max_rows:
+                            before.append(row)
+                else:
+                    total += 1
+                    if len(kept) < max_rows:
+                        kept.append(row)
+            if scanned >= MAX_SCAN_ROWS:
+                capped = True
+                break
+    if columns is None:
+        # No row had two filled cells: the first non-empty line is the header.
+        if not before:
+            return empty
+        columns, kept, total = before[0], before[1:], before_count - 1
+        preamble: list[str] = []
+    else:
+        preamble = [
+            " · ".join(x for x in r if x.strip()) for r in before[:PREAMBLE_MAX]
+        ]
+    width = min(max([len(columns)] + [len(r) for r in kept]), max_cols)
+    pad = lambda r: (r + [""] * (width - len(r)))[:width]  # noqa: E731
+    return {
+        "preamble": preamble,
+        "columns": pad(columns),
+        "rows": [pad(r) for r in kept],
+        "total_rows": total,
+        "truncated": total > len(kept) or capped,
+    }
 
 
 def read_workbook(
@@ -138,7 +403,7 @@ def read_workbook(
     Cells are text. The header is the first row with at least two filled cells;
     the rows above it (a title, a subtitle) come back as ``preamble`` lines.
     Rows and columns past the caps are dropped and ``truncated`` says so;
-    ``total_rows`` counts what was there.
+    ``total_rows`` counts what was there (up to ``MAX_SCAN_ROWS`` lines are read).
     """
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
     if len(data) > MAX_FILE:
@@ -150,82 +415,26 @@ def read_workbook(
     with zf:
         if sum(i.file_size for i in zf.infolist()) > MAX_UNZIPPED:
             raise XlsxError("The file unzips to too much data: refused.")
-        strings = _shared_strings(zf)
-        dates = _date_styles(zf)
-        sheets = _sheet_files(zf)
-        if len(sheets) > max_sheets:
-            raise XlsxError(f"Too many sheets ({len(sheets)}, at most {max_sheets}).")
-        out = []
-        for name, path in sheets:
-            root = _parse(zf, path)
-            if root is None:
-                continue
-            grid: list[list[str]] = []
-            for row in root.iter(f"{NS}row"):
-                cells: dict[int, str] = {}
-                for c in row.iter(f"{NS}c"):
-                    idx = _col_index(c.get("r", "A1"))
-                    if idx >= max_cols:
-                        continue
-                    kind = c.get("t")
-                    v = c.find(f"{NS}v")
-                    if kind == "inlineStr":
-                        text = "".join(t.text or "" for t in c.iter(f"{NS}t"))
-                    elif v is None or v.text is None:
-                        # A formula Excel never calculated: show the formula itself.
-                        f = c.find(f"{NS}f")
-                        if f is None or not (f.text or "").strip():
-                            continue
-                        text = "=" + f.text.strip()
-                    elif kind == "s":
-                        try:
-                            text = strings[int(v.text)]
-                        except (ValueError, IndexError):
-                            text = ""
-                    elif kind == "b":
-                        text = "TRUE" if v.text.strip() == "1" else "FALSE"
-                    elif kind in ("str", "e"):
-                        text = v.text
-                    elif int(c.get("s", "0") or 0) in dates:
-                        text = _date(v.text)
-                    else:
-                        text = _number(v.text)
-                    cells[idx] = text[:max_cell]
-                if cells:
-                    width = max(cells) + 1
-                    grid.append([cells.get(i, "") for i in range(width)])
-            filled = lambda row: sum(1 for x in row if x.strip())  # noqa: E731
-            head = next((i for i, r in enumerate(grid) if filled(r) >= 2), 0)
-            preamble = [
-                " · ".join(x for x in r if x.strip()) for r in grid[:head] if filled(r)
-            ]
-            grid = grid[head:]
-            if not grid:
-                out.append(
-                    {
-                        "name": name,
-                        "preamble": preamble,
-                        "columns": [],
-                        "rows": [],
-                        "total_rows": 0,
-                        "truncated": False,
-                    }
+        budget = _Budget(MAX_UNZIPPED)
+        try:
+            strings = _shared_strings(zf, budget, max_cell)
+            dates = _date_styles(zf, budget)
+            sheets = _sheet_files(zf, budget)
+            if len(sheets) > max_sheets:
+                raise XlsxError(
+                    f"Too many sheets ({len(sheets)}, at most {max_sheets})."
                 )
-                continue
-            width = min(max(len(r) for r in grid), max_cols)
-            grid = [(r + [""] * (width - len(r)))[:width] for r in grid]
-            body = grid[1:]
-            out.append(
+            return [
                 {
                     "name": name,
-                    "preamble": preamble,
-                    "columns": grid[0],
-                    "rows": body[:max_rows],
-                    "total_rows": len(body),
-                    "truncated": len(body) > max_rows,
+                    **_read_sheet(
+                        zf, budget, path, strings, dates, max_rows, max_cols, max_cell
+                    ),
                 }
-            )
-        return out
+                for name, path in sheets
+            ]
+        except zipfile.BadZipFile:
+            raise XlsxError("This .xlsx file is damaged.") from None
 
 
 # ---- writing --------------------------------------------------------------------

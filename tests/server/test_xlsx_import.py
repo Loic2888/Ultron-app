@@ -265,3 +265,146 @@ def test_the_real_recette_file_becomes_one_table_per_sheet(home):
         "À faire à la main",
         "Non testable sur staging",
     }
+
+
+# ---- the reader must stay small and strict whatever the file says -----------------------
+
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def raw_book(sheet_xml: str, extra: dict[str, bytes] | None = None) -> bytes:
+    """A workbook with one hand-written sheet (the other parts come from the writer)."""
+    base = book({"S": [["a", "b"], ["1", "2"]]})
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(base)) as src,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst,
+    ):
+        for item in src.infolist():
+            if item.filename == "xl/worksheets/sheet1.xml":
+                dst.writestr(item.filename, sheet_xml.encode())
+            else:
+                dst.writestr(item, src.read(item))
+        for name, data in (extra or {}).items():
+            dst.writestr(name, data)
+    return out.getvalue()
+
+
+def sheet_xml(rows: str) -> str:
+    return f'<?xml version="1.0"?><worksheet xmlns="{MAIN_NS}"><sheetData>{rows}</sheetData></worksheet>'
+
+
+def test_a_file_made_of_one_far_cell_per_row_is_read_in_a_small_memory(tmp_path):
+    import subprocess
+    import sys
+
+    rows = "".join(f'<row><c r="CV{i}"><v>{i}</v></c></row>' for i in range(1, 300_001))
+    path = tmp_path / "wide.xlsx"
+    path.write_bytes(raw_book(sheet_xml(rows)))
+    assert path.stat().st_size < 2_000_000  # tiny on disk, big once unzipped
+    code = (
+        "import resource, sys, json; "
+        "resource.setrlimit(resource.RLIMIT_AS, (1_200_000_000, 1_200_000_000)); "
+        "from openjarvis.server import xlsx; "
+        "s = xlsx.read_workbook(sys.argv[1], max_sheets=20, max_rows=5000, max_cols=100, max_cell=2000); "
+        "print(json.dumps([len(s[0]['rows']), s[0]['total_rows'], s[0]['truncated']]))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert out.returncode == 0, out.stderr[-400:]
+    kept, total, truncated = json.loads(out.stdout)
+    assert kept == 5000 and truncated is True and total >= 5000
+
+
+def test_cells_without_a_position_follow_each_other():
+    rows = (
+        '<row><c t="inlineStr"><is><t>Test</t></is></c><c t="inlineStr"><is><t>Statut</t></is></c></row>'
+        "<row><c><v>1</v></c><c><v>2</v></c></row>"
+    )
+    (sheet,) = xlsx.read_workbook(raw_book(sheet_xml(rows)), **CAPS)
+    assert sheet["columns"] == ["Test", "Statut"] and sheet["rows"] == [["1", "2"]]
+
+
+def test_a_doctype_or_an_entity_is_refused_wherever_it_hides():
+    padding = "<!--" + "x" * 30_000 + "-->"
+    for xml in (
+        f'<?xml version="1.0"?>{padding}<!DOCTYPE x [<!ENTITY a "XX">]>'
+        f'<worksheet xmlns="{MAIN_NS}"><sheetData><row><c t="inlineStr"><is><t>&a;</t></is></c></row></sheetData></worksheet>',
+        f'<?xml version="1.0"?><!DOCTYPE worksheet><worksheet xmlns="{MAIN_NS}"><sheetData/></worksheet>',
+    ):
+        with pytest.raises(xlsx.XlsxError, match="entities|DOCTYPE"):
+            xlsx.read_workbook(raw_book(xml), **CAPS)
+    shared = (
+        f'<?xml version="1.0"?>{padding}<!DOCTYPE s [<!ENTITY b "Y">]>'
+        f'<sst xmlns="{MAIN_NS}"><si><t>&b;</t></si></sst>'
+    ).encode()
+    with pytest.raises(xlsx.XlsxError):
+        xlsx.read_workbook(
+            raw_book(
+                sheet_xml("<row><c><v>1</v></c></row>"),
+                {"xl/sharedStrings.xml": shared},
+            ),
+            **CAPS,
+        )
+
+
+def test_odd_numbers_and_styles_do_not_crash_the_reader():
+    rows = (
+        '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+        '<row><c s="abc"><v>nan</v></c><c><v>inf</v></c></row>'
+        '<row><c t="s"><v>99999</v></c><c t="s"><v>x</v></c></row>'
+    )
+    (sheet,) = xlsx.read_workbook(raw_book(sheet_xml(rows)), **CAPS)
+    assert sheet["rows"][0] == ["nan", "inf"] and sheet["rows"][1] == ["", ""]
+
+
+def test_what_is_really_unzipped_is_counted_not_what_the_header_says():
+    budget = xlsx._Budget(100)
+    budget.take(60)
+    with pytest.raises(xlsx.XlsxError, match="too much data"):
+        budget.take(60)
+
+
+def test_a_very_long_shared_string_is_clipped_once_and_the_reader_stays_small():
+    big = "z" * 3_000_000
+    shared = f'<?xml version="1.0"?><sst xmlns="{MAIN_NS}"><si><t>{big}</t></si></sst>'.encode()
+    rows = (
+        '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+        + "".join(
+            '<row><c t="s"><v>0</v></c><c t="s"><v>0</v></c></row>' for _ in range(2000)
+        )
+    )
+    (sheet,) = xlsx.read_workbook(
+        raw_book(sheet_xml(rows), {"xl/sharedStrings.xml": shared}),
+        max_sheets=5,
+        max_rows=100,
+        max_cols=10,
+        max_cell=50,
+    )
+    assert len(sheet["rows"]) == 100 and all(
+        len(c) == 50 for r in sheet["rows"] for c in r
+    )
+    assert sheet["total_rows"] == 2000 and sheet["truncated"] is True
+
+
+def test_the_import_reports_bad_paths_and_csv_with_a_plain_reason(repo):
+    for path, why in (("", "required"), ("a\x00b.xlsx", "not valid")):
+        with pytest.raises(artifacts.ArtifactError, match=why):
+            artifacts.import_file("T", path, repo=str(repo))
+    (repo / "big.csv").write_text("a,b\n" + "x" * 200_000 + ",1\n", encoding="utf-8")
+    with pytest.raises(artifacts.ArtifactError, match="cannot be read"):
+        artifacts.import_file("T", "big.csv", repo=str(repo))
+
+
+def test_a_sheet_with_too_many_cells_is_cut_short_and_said_so(monkeypatch):
+    monkeypatch.setattr(xlsx, "MAX_SCAN_CELLS", 500)
+    rows = "".join(
+        f'<row><c r="A{i}"><v>{i}</v></c><c r="B{i}"><v>{i}</v></c></row>'
+        for i in range(1, 2001)
+    )
+    (sheet,) = xlsx.read_workbook(raw_book(sheet_xml(rows)), **CAPS)
+    assert sheet["truncated"] is True and 100 < len(sheet["rows"]) < 400

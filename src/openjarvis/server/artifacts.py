@@ -239,10 +239,13 @@ def _source_file(path: str, repo: Optional[str]) -> Path:
     """The file to import: inside the window's repo, a spreadsheet, a sane size."""
     if not repo:
         raise ArtifactError("Importing a file needs the repo of the window.")
-    base = Path(repo).resolve()
-    raw = Path(str(path or "").strip())
-    if not str(raw):
+    text = str(path or "").strip()
+    if not text:
         raise ArtifactError("A file path is required.")
+    if "\x00" in text:
+        raise ArtifactError("This file path is not valid.")
+    base = Path(repo).resolve()
+    raw = Path(text)
     found = (raw if raw.is_absolute() else base / raw).resolve()
     if found != base and base not in found.parents:
         raise ArtifactError("The file must be inside the repo of this window.")
@@ -265,11 +268,14 @@ def _csv_sheet(found: Path) -> dict[str, Any]:
         text = raw.decode("latin-1")
     first = text.split("\n", 1)[0]
     sep = max((",", ";", "\t"), key=first.count)
-    rows = [
-        [cell[:MAX_CELL] for cell in row[:MAX_COLS]]
-        for row in csv.reader(io.StringIO(text), delimiter=sep)
-        if any(c.strip() for c in row)
-    ]
+    try:
+        rows = [
+            [cell[:MAX_CELL] for cell in row[:MAX_COLS]]
+            for row in csv.reader(io.StringIO(text), delimiter=sep)
+            if any(c.strip() for c in row)
+        ]
+    except csv.Error as exc:
+        raise ArtifactError(f"This CSV cannot be read: {exc}.") from None
     head = rows[0] if rows else []
     body = rows[1:]
     return {
