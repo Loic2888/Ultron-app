@@ -255,13 +255,21 @@ def _source_file(path: str, repo: Optional[str]) -> Path:
         )
     if not found.is_file():
         raise ArtifactError(f"No such file: {raw}")
+    # Before reading a single byte: a data export of several GB is a real case.
+    if found.stat().st_size > xlsx.MAX_FILE:
+        raise ArtifactError(
+            f"The file is too large (at most {xlsx.MAX_FILE // 1_000_000} MB)."
+        )
     return found
 
 
 def _csv_sheet(found: Path) -> dict[str, Any]:
-    raw = found.read_bytes()
+    with found.open("rb") as handle:
+        raw = handle.read(xlsx.MAX_FILE + 1)  # never more, even if the file grows
     if len(raw) > xlsx.MAX_FILE:
-        raise ArtifactError("The file is too large.")
+        raise ArtifactError(
+            f"The file is too large (at most {xlsx.MAX_FILE // 1_000_000} MB)."
+        )
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -341,8 +349,9 @@ def import_file(
     made["truncated"] = truncated
     if truncated:
         made["note"] = (
-            f"Some rows or columns were left out (limits: {MAX_ROWS} rows, "
-            f"{MAX_COLS} columns, {MAX_BYTES // 1_000_000} MB)."
+            "Some rows or columns were left out (limits: "
+            f"{MAX_ROWS} rows, {MAX_COLS} columns, {MAX_BYTES // 1_000_000} MB; "
+            "a very large sheet is read only in part)."
         )
     return made
 
