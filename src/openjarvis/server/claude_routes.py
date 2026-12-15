@@ -51,6 +51,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 from openjarvis.server import (
     agent_chat,
+    artifacts_mcp,
     browser_mcp,
     custom_rules,
     jarvis_policy,
@@ -534,14 +535,12 @@ class Session:
                 self.config_dir = tempfile.mkdtemp(prefix="jarvis-mcp-")
             shots = os.path.join(self.config_dir, "browser")
             os.makedirs(shots, exist_ok=True)
-            servers = browser_mcp.mcp_servers(shots)
-            if servers:
-                cmd += [
-                    "--mcp-config",
-                    self._write_mcp_config({"mcpServers": servers}),
-                    "--add-dir",
-                    shots,
-                ]
+            servers = browser_mcp.mcp_servers(shots) or {}
+            # Artifacts: pages and tables kept on this machine (see artifacts.py).
+            servers.update(artifacts_mcp.mcp_servers(self.cwd, self.id))
+            cmd += ["--mcp-config", self._write_mcp_config({"mcpServers": servers})]
+            if browser_mcp.SERVER_NAME in servers:
+                cmd += ["--add-dir", shots]
         if self.kind == "code":
             # `claude` keeps only the LAST --append-system-prompt: one option only.
             # The general rules (every repo) come first, then this repo's memory.
@@ -670,6 +669,16 @@ class Session:
                             },
                         )
                         return
+                if self.kind == "code" and str(req.get("tool_name") or "").startswith(
+                    artifacts_mcp.PREFIX
+                ):
+                    # The artifact tools only write the private artifact store
+                    # (size and count limits enforced in artifacts.py).
+                    await self._reply(
+                        rid,
+                        {"behavior": "allow", "updatedInput": req.get("input") or {}},
+                    )
+                    return
                 if self.kind == "code" and (
                     repo_memory.allows(
                         req.get("tool_name"), req.get("input"), self.memory_dir

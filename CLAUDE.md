@@ -362,6 +362,18 @@ n'est pas une barrière. Pas compté dans la limite de sous-agents. Avant cette 
 un vrai `claude`) : adresse externe arrêtée en mode `auto`, `run_code` refusé ; **le nouveau
 comportement « allow » n'a pas été vérifié avec un vrai `claude`**.
 
+**Artefacts** (#81, `server/artifacts.py`, `artifacts_mcp.py`, `artifacts_routes.py`) : l'outil `Artifact` de
+`claude` est « switched off » ici (service hébergé), donc l'app a le sien. Chaque fenêtre `code` reçoit un
+serveur MCP `artifacts` (`artifact_create`, `artifact_update`, `artifact_list`, `artifact_read`) ; tout
+reste **sur la machine** : `~/.openjarvis/artifacts/<id>/` (`meta.json` + `v1.html`… une version par
+modification, les 20 dernières gardées). Types `html`, `markdown`, `csv`, `json` (json validé) ; 2 Mo par
+version, 200 artefacts, identifiants `a-<12 hex>` (pas de `..`), titre nettoyé ; le journal note le titre,
+jamais le contenu (catégorie `artifacts`). Routes `GET/POST /v1/artifacts`, `GET/PUT /v1/artifacts/{id}`
+(mêmes barrières que les fichiers). Les outils `mcp__artifacts__*` sont acceptés sans carte
+(`decide()`) : ils n'écrivent que dans ce dossier. Pas le chat Jarvis. Vérifié avec un vrai `claude`
+(haiku : artefact créé sur le disque). Pas encore fait : affichage dans l'app (#82), export et partage
+(#83), import Excel (#84).
+
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
 par `OPENULTRON_PHONE_VOICE_MODEL`), puis traité comme un message tapé (mêmes
