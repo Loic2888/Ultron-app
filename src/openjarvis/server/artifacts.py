@@ -399,3 +399,120 @@ def read(artifact_id: str, version: Optional[int] = None) -> dict[str, Any]:
 
 def purge_for_tests(artifact_id: str) -> None:  # pragma: no cover - test helper
     shutil.rmtree(_dir(artifact_id), ignore_errors=True)
+
+
+# ---- export ------------------------------------------------------------------------
+
+#: What each type can be downloaded as. The page of an HTML artifact is already one
+#: self-contained file (it may not load anything from outside), markdown stays text.
+EXPORTS: dict[str, tuple[str, ...]] = {
+    "html": ("html",),
+    "markdown": ("md",),
+    "csv": ("csv", "xlsx"),
+    "json": ("json", "xlsx"),
+    "sheets": ("xlsx", "csv"),
+}
+MIME = {
+    "html": "text/html; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+def file_stem(title: str) -> str:
+    """A title as a safe file name (letters, digits, dot, dash; 80 characters)."""
+    stem = re.sub(r"[^\w.-]+", "-", title.strip(), flags=re.UNICODE).strip("-.")
+    return stem[:80] or "artifact"
+
+
+def _csv_text(columns: list[str], rows: list[list[str]]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow(columns)
+    writer.writerows(rows)
+    return out.getvalue()
+
+
+def sheets_of(art: dict[str, Any]) -> list[dict[str, Any]]:
+    """The artifact as sheets ``{name, columns, rows}`` (csv, json list, sheets)."""
+    kind, content = art["type"], art["content"]
+    if kind == "sheets":
+        return json.loads(content)["sheets"]
+    if kind == "csv":
+        rows = [
+            r for r in csv.reader(io.StringIO(content)) if any(c.strip() for c in r)
+        ]
+        if not rows:
+            raise ArtifactError("This CSV is empty.")
+        return [{"name": art["title"][:31], "columns": rows[0], "rows": rows[1:]}]
+    if kind == "json":
+        data = json.loads(content)
+        ok = isinstance(data, list) and data and all(isinstance(r, dict) for r in data)
+        if not ok:
+            raise ArtifactError("Only a JSON list of objects can become a table.")
+        columns: list[str] = []
+        for record in data:
+            columns += [k for k in record if k not in columns]
+
+        def shown(v: Any) -> str:
+            if v is None:
+                return ""
+            return (
+                json.dumps(v, ensure_ascii=False)
+                if isinstance(v, (dict, list))
+                else str(v)
+            )
+
+        rows = [[shown(r.get(c)) for c in columns] for r in data]
+        return [{"name": art["title"][:31], "columns": columns, "rows": rows}]
+    raise ArtifactError("This type has no table.")
+
+
+def export(
+    artifact_id: str,
+    fmt: str,
+    version: Optional[int] = None,
+    sheet: Optional[int] = None,
+) -> tuple[bytes, str, str]:
+    """``(file bytes, file name, media type)`` of an artifact in one of its formats."""
+    art = read(artifact_id, version)
+    kind = art["type"]
+    if fmt not in EXPORTS.get(kind, ()):
+        raise ArtifactError(
+            f"A {kind} artifact can be exported as: {', '.join(EXPORTS.get(kind, ()))}."
+        )
+    name = f"{file_stem(art['title'])}.{fmt}"
+    if (
+        kind in ("html", "markdown")
+        or (kind == fmt)
+        or (kind == "json" and fmt == "json")
+    ):
+        return art["content"].encode("utf-8"), name, MIME[fmt]
+    sheets = sheets_of(art)
+    if fmt == "csv":
+        index = 0 if sheet is None else sheet
+        if not 0 <= index < len(sheets):
+            raise ArtifactError(f"No such sheet (0 to {len(sheets) - 1}).")
+        chosen = sheets[index]
+        if len(sheets) > 1:
+            name = f"{file_stem(art['title'])}-{file_stem(chosen['name'])}.csv"
+        # A BOM so that Excel reads the accents right.
+        text = "\ufeff" + _csv_text(chosen["columns"], chosen["rows"])
+        return text.encode("utf-8"), name, MIME["csv"]
+    # The title lines found above a table go back above it.
+    book = []
+    for sh in sheets:
+        pre = [line for line in sh.get("preamble") or [] if isinstance(line, str)]
+        if pre:
+            sh = {
+                **sh,
+                "columns": [pre[0]],
+                "rows": [[line] for line in pre[1:]] + [sh["columns"]] + sh["rows"],
+            }
+        book.append(sh)
+    try:
+        return xlsx.write_workbook(book), name, MIME["xlsx"]
+    except xlsx.XlsxError as exc:
+        raise ArtifactError(str(exc)) from None

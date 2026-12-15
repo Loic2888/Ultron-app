@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { getArtifact, listArtifacts, type ArtifactFull } from '../../lib/artifactsApi';
+import { downloadArtifact, getArtifact, listArtifacts, type ArtifactFull } from '../../lib/artifactsApi';
 import {
   FRAME_SANDBOX,
   MAX_TABLE_ROWS,
   buildSrcdoc,
   csvTable,
+  exportChoices,
+  filenameFromDisposition,
   filterRows,
   jsonTable,
   parseSheets,
@@ -188,6 +190,14 @@ const MARKDOWN_PARTS: Components = {
   ),
 };
 
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function Body({ a }: { a: ArtifactFull }) {
   const table = useMemo<Table | null>(() => {
     if (a.type === 'csv') return csvTable(a.content);
@@ -285,6 +295,11 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
   if (error && !art) return <p className="p-4 text-xs" style={{ color: 'var(--color-error)' }} role="alert">{error}</p>;
   if (!art) return <p className="p-4 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Loading…</p>;
   const newest = art.version;
+  const choices = exportChoices(
+    art.type,
+    art.type === 'sheets' ? parseSheets(art.content).map((x) => x.name) : [],
+    art.type === 'json' && jsonTable(safeJson(art.content)) !== null,
+  );
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-3 px-3 py-1.5 text-xs" style={{ borderBottom: '1px solid #000', color: 'var(--color-text-tertiary)' }}>
@@ -292,6 +307,34 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
           {art.title}
         </span>
         <span>{art.type} · {sizeLabel(art.size)} · {whenLabel(art.updated_at)}</span>
+        <label className="flex items-center gap-1">
+          Download
+          <select
+            className="metal-btn"
+            style={{ padding: '0.1rem 0.3rem' }}
+            value=""
+            aria-label="Download as"
+            disabled={choices.length === 0}
+            onChange={(e) => {
+              const choice = choices[Number(e.target.value)];
+              if (!choice) return;
+              setError('');
+              downloadArtifact(
+                art.id,
+                choice.format,
+                { version: art.shown_version, sheet: choice.sheet },
+                (d) => filenameFromDisposition(d, `${art.title}.${choice.format}`),
+              ).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not download.'));
+            }}
+          >
+            <option value="">…</option>
+            {choices.map((c, i) => (
+              <option key={i} value={i}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="flex items-center gap-1">
           Version
           <select

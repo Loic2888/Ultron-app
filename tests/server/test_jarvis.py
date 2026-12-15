@@ -917,6 +917,58 @@ class TestIntegrationTools:
             a.tool(a.secret(sid), "calendar_create_event", args).json()["ok"] is False
         )
 
+    def test_artifact_share_needs_the_owner_then_opens_a_window_once(
+        self, home, fake_jarvis, japi, monkeypatch
+    ):
+        from openjarvis.server import artifacts, integration_settings
+
+        monkeypatch.setenv("OPENJARVIS_HOME", str(home / "oj"))
+        monkeypatch.setattr(integration_settings, "is_enabled", lambda key: True)
+        made = artifacts.create("Page", "markdown", "# Bonjour")
+        prompts = []
+
+        async def fake_call(self, name, args, timeout=0):
+            if name == "new_claude_tab":
+                prompts.append(args["prompt"])
+                return {"ok": True, "result": {"chat": "c2"}}
+            return {
+                "ok": True,
+                "result": {"busy": False, "last_answer": "https://drive/x"},
+            }
+
+        monkeypatch.setattr(jr.Bridge, "call", fake_call)
+        a = japi()
+        sid = a.session(home)
+        args = {"id": made["id"], "version": 1}
+        refused = a.tool(a.secret(sid), "artifact_share", args).json()
+        assert refused["ok"] is False and not prompts
+        a.grant(sid, "artifact_share", args)
+        ok = a.tool(a.secret(sid), "artifact_share", args).json()
+        assert ok["ok"] is True and len(prompts) == 1 and "# Bonjour" in prompts[0]
+        assert a.tool(a.secret(sid), "artifact_share", args).json()["ok"] is False
+
+    def test_artifact_share_with_a_secret_is_refused_even_after_approval(
+        self, home, fake_jarvis, japi, monkeypatch
+    ):
+        from openjarvis.server import artifacts, integration_settings
+
+        monkeypatch.setenv("OPENJARVIS_HOME", str(home / "oj"))
+        monkeypatch.setattr(integration_settings, "is_enabled", lambda key: True)
+        made = artifacts.create("Cfg", "markdown", "token ghp_" + "a1B2c3D4e5" * 4)
+        prompts = []
+
+        async def fake_call(self, name, args, timeout=0):
+            prompts.append(name)
+            return {"ok": True, "result": {}}
+
+        monkeypatch.setattr(jr.Bridge, "call", fake_call)
+        a = japi()
+        sid = a.session(home)
+        args = {"id": made["id"], "version": 1}
+        a.grant(sid, "artifact_share", args)
+        res = a.tool(a.secret(sid), "artifact_share", args).json()
+        assert res["ok"] is False and "secret" in str(res).lower() and not prompts
+
     def test_status_endpoint_has_no_secret(self, home, fake_jarvis, japi, monkeypatch):
         from openjarvis.server import integration_settings
 

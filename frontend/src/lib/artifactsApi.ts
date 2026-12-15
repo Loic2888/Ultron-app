@@ -39,3 +39,35 @@ export const listArtifacts = () => getJson<{ artifacts: ArtifactSummary[] }>('/v
 
 export const getArtifact = (id: string, version?: number) =>
   getJson<ArtifactFull>(`/v1/artifacts/${encodeURIComponent(id)}${version ? `?version=${version}` : ''}`);
+
+/** Download an artifact as a file: the server makes it, the browser saves it. */
+export async function downloadArtifact(
+  id: string,
+  format: string,
+  options: { version?: number; sheet?: number } = {},
+  fileNameOf: (disposition: string | null) => string = () => `artifact.${format}`,
+): Promise<string> {
+  const params = new URLSearchParams({ format });
+  if (options.version) params.set('version', String(options.version));
+  if (options.sheet !== undefined) params.set('sheet', String(options.sheet));
+  const res = await authedFetch(`/v1/artifacts/${encodeURIComponent(id)}/export?${params}`);
+  if (!res.ok) {
+    let detail: string | undefined;
+    try {
+      detail = ((await res.json()) as { detail?: string }).detail;
+    } catch {
+      // not JSON
+    }
+    throw new WorkspaceError(res.status, describeStatus(res.status, detail));
+  }
+  const name = fileNameOf(res.headers.get('Content-Disposition'));
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from urllib.parse import quote
 
 try:
-    from fastapi import APIRouter, HTTPException, Request
+    from fastapi import APIRouter, HTTPException, Request, Response
     from pydantic import BaseModel
 except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for artifact routes")
@@ -51,6 +52,29 @@ def create_artifacts_router() -> APIRouter:
             return artifacts.read(artifact_id, version)
         except artifacts.ArtifactError as exc:
             raise _bad(exc)
+
+    @router.get("/v1/artifacts/{artifact_id}/export")
+    async def export_artifact(
+        request: Request,
+        artifact_id: str,
+        format: str,
+        version: Optional[int] = None,
+        sheet: Optional[int] = None,
+    ) -> Response:
+        guard(request)
+        try:
+            data, name, media = artifacts.export(artifact_id, format, version, sheet)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log("artifacts", f"Artefact exporté : {name}")
+        return Response(
+            content=data,
+            media_type=media,
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                "Cache-Control": "no-store",
+            },
+        )
 
     @router.post("/v1/artifacts")
     async def create_artifact(request: Request, body: CreateBody) -> dict[str, Any]:

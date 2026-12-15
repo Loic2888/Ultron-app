@@ -93,6 +93,9 @@ WINDOW_JOBS: dict[str, Any] = {
         a.get("location") or "",
         a.get("description") or "",
     ),
+    "artifact_share": lambda a: integrations.artifact_share_prompt(
+        a.get("id"), a.get("version"), a.get("sheet")
+    ),
 }
 WINDOW_WAIT_SECONDS = 120.0
 

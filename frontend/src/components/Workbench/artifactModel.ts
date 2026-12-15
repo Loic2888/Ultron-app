@@ -238,3 +238,54 @@ export function filterRows(rows: string[][], query: string): string[][] {
     return words.every((w) => line.includes(w));
   });
 }
+
+// ---- export ------------------------------------------------------------------------
+
+export interface ExportChoice {
+  label: string;
+  format: 'html' | 'md' | 'csv' | 'json' | 'xlsx';
+  /** Sheet number (from 0) for a CSV of one sheet of a spreadsheet. */
+  sheet?: number;
+}
+
+/** What an artifact can be downloaded as (the server refuses anything else). */
+export function exportChoices(type: string, sheetNames: string[] = [], jsonIsTable = false): ExportChoice[] {
+  switch (type) {
+    case 'html':
+      return [{ label: 'Page (.html)', format: 'html' }];
+    case 'markdown':
+      return [{ label: 'Text (.md)', format: 'md' }];
+    case 'csv':
+      return [
+        { label: 'Table (.csv)', format: 'csv' },
+        { label: 'Excel (.xlsx)', format: 'xlsx' },
+      ];
+    case 'json':
+      return [
+        { label: 'Data (.json)', format: 'json' },
+        ...(jsonIsTable ? [{ label: 'Excel (.xlsx)', format: 'xlsx' as const }] : []),
+      ];
+    case 'sheets':
+      return [
+        { label: 'Excel, all sheets (.xlsx)', format: 'xlsx' },
+        ...sheetNames.map((name, sheet): ExportChoice => ({ label: `CSV: ${name}`, format: 'csv', sheet })),
+      ];
+    default:
+      return [];
+  }
+}
+
+/** The file name the server put in `Content-Disposition` (UTF-8 form first), or the fallback. */
+export function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      // fall through
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() : fallback;
+}
