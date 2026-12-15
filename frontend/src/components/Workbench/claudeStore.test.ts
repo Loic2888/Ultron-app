@@ -28,6 +28,13 @@ vi.stubGlobal('localStorage', {
   removeItem: (k: string) => void memory.delete(k),
   clear: () => memory.clear(),
 });
+const session = new Map<string, string>();
+vi.stubGlobal('sessionStorage', {
+  getItem: (k: string) => session.get(k) ?? null,
+  setItem: (k: string, v: string) => void session.set(k, v),
+  removeItem: (k: string) => void session.delete(k),
+  clear: () => session.clear(),
+});
 const summary = (over: Record<string, unknown> = {}) =>
   ({
     id: 's1',
@@ -54,7 +61,8 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  useClaude.setState({ chats: {} });
+  sessionStorage.clear();
+  useClaude.setState({ chats: {}, finished: {} });
   useAppStore.setState({ planUsage: null });
   m.claudeStatus.mockResolvedValue({ installed: true });
   m.createSession.mockResolvedValue(summary());
@@ -176,6 +184,85 @@ describe('a chat freed to make room for another', () => {
     await flush();
     await flush();
     expect(m.createSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the finished flag (green dot of a repo)', () => {
+  const ev = (seq: number, e: Record<string, unknown>) => ({ seq, ...e }) as unknown as api.ServerEvent;
+  const userMsg = (seq: number) => ev(seq, { type: 'jarvis', kind: 'user_message', text: 'go' });
+  const done = (seq: number) => ev(seq, { type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+
+  /** A stream that stays open and lets the test push events later. */
+  const live = () => {
+    let push: (events: api.ServerEvent[]) => void = () => undefined;
+    m.streamEvents.mockImplementation(async (_id, _after, on, signal) => {
+      push = on;
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    });
+    return (events: api.ServerEvent[]) => push(events);
+  };
+
+  it('lights up when a working chat stops, and stays on whatever the user looks at', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0)]);
+    expect(useClaude.getState().finished.k1).toBeFalsy();
+    send([done(1)]);
+    expect(useClaude.getState().finished.k1).toBe(true);
+    await useClaude.getState().open('k1', '/home/u/a'); // the user opens the repo
+    expect(useClaude.getState().finished.k1).toBe(true);
+  });
+
+  it('goes out when the user answers (the chat works again)', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]);
+    send([userMsg(2)]);
+    expect(useClaude.getState().finished.k1).toBeFalsy();
+  });
+
+  it('does not light up for a history replayed after a reload', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]); // the whole history, first batch
+    expect(useClaude.getState().finished.k1).toBeFalsy();
+  });
+
+  it('counts a quick turn that arrives in one batch, once the history is in', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]); // history
+    send([userMsg(2), done(3)]); // a live turn, delivered together
+    expect(useClaude.getState().finished.k1).toBe(true);
+  });
+
+  it('is kept when the page reloads and the history of a finished chat is replayed', async () => {
+    const send = live();
+    useClaude.setState({ finished: { k1: true } }); // read back from this machine
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]); // first batch: the history
+    expect(useClaude.getState().finished.k1).toBe(true);
+  });
+
+  it('is saved for the open app window, and removed when the chat window is closed', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0)]);
+    send([done(1)]);
+    expect(sessionStorage.getItem('openjarvis.workbench.finished')).toContain('"k1"');
+    await useClaude.getState().close('k1');
+    expect(useClaude.getState().finished.k1).toBeFalsy();
+    expect(sessionStorage.getItem('openjarvis.workbench.finished')).not.toContain('"k1"');
+  });
+
+  it('waits for the sub-agents too: not finished while background tasks run', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    const tasks = ev(1, { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a' }] });
+    send([userMsg(0), tasks, done(2)]);
+    expect(useClaude.getState().finished.k1).toBeFalsy();
+    send([ev(3, { type: 'system', subtype: 'background_tasks_changed', tasks: [] })]);
+    expect(useClaude.getState().finished.k1).toBe(true);
   });
 });
 
