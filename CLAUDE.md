@@ -369,10 +369,23 @@ reste **sur la machine** : `~/.openjarvis/artifacts/<id>/` (`meta.json` + `v1.ht
 modification, les 20 dernières gardées). Types `html`, `markdown`, `csv`, `json` (json validé) ; 2 Mo par
 version, 200 artefacts, identifiants `a-<12 hex>` (pas de `..`), titre nettoyé ; le journal note le titre,
 jamais le contenu (catégorie `artifacts`). Routes `GET/POST /v1/artifacts`, `GET/PUT /v1/artifacts/{id}`
-(mêmes barrières que les fichiers). Les outils `mcp__artifacts__*` sont acceptés sans carte
-(`decide()`) : ils n'écrivent que dans ce dossier. Pas le chat Jarvis. Vérifié avec un vrai `claude`
-(haiku : artefact créé sur le disque). Pas encore fait : affichage dans l'app (#82), export et partage
-(#83), import Excel (#84).
+(mêmes barrières que les fichiers). Les **4 outils exacts** `mcp__artifacts__artifact_*` sont acceptés sans
+carte (`decide()`, comparaison au nom complet) : ils n'écrivent que dans ce dossier, sous un verrou
+`flock` (plusieurs fenêtres peuvent écrire en même temps sans perdre de version). Pas le chat Jarvis.
+Vérifié avec un vrai `claude` (haiku : création et liste). **Affichage** (#82, `ArtifactsPanel.tsx`,
+`ArtifactView.tsx`, `artifactModel.ts`, `lib/artifactsApi.ts`) : bouton « Artifacts » à côté du `+` (onglet
+liste, un par repo), un onglet par artefact (non mémorisé au rechargement), carte « Open » dans le chat sur
+un résultat de `artifact_create` / `artifact_update`, choix de la version, rafraîchissement tout seul
+quand une fenêtre met à jour (4 s). `html` dans un **iframe `sandbox="allow-scripts"` sans
+`allow-same-origin`** avec `srcDoc` commençant par notre doctype et une politique `default-src 'none'`
+(scripts et styles en ligne, images et polices `data:` seulement) : ni jeton, ni stockage, ni API, ni
+réseau (vérifié dans Chromium avec une page piégée) ; `markdown` rendu par l'app, `csv` et `json` (tableau
+d'objets) en tableau (1000 lignes affichées). **Limites connues** : (1) le cadre ne peut s'envoyer vers un
+autre site que si la page de l'app n'a pas de politique de sécurité : `middleware.py` en a une, et
+`vite.config.ts` envoie la même (`frame-src`) ; (2) **WebRTC** n'est pas couvert par la politique de
+Chromium : une page HTML avec scripts peut joindre un hôte de son choix (adresse, port) ; seul le retrait
+de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la page navigue déjà librement) ;
+(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). Pas encore fait : export et partage (#83), import Excel (#84).
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable

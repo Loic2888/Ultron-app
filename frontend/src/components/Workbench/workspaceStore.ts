@@ -14,6 +14,8 @@ import {
   ensureTerminal,
   fromPersisted,
   initialState,
+  openArtifact,
+  openArtifactList,
   openFile,
   removeRepo,
   selectRepo,
@@ -56,6 +58,8 @@ interface WorkspaceStore extends WorkspaceState {
   selectRepo: (path: string) => void;
   removeRepo: (path: string) => void;
   openFile: (repo: string, filePath: string) => void;
+  openArtifactList: (repo: string) => void;
+  openArtifact: (repo: string, artifactId: string, title: string) => void;
   addClaudeTab: (repo: string) => void;
   selectTab: (repo: string, id: number) => void;
   closeTab: (repo: string, id: number) => void;
@@ -110,6 +114,8 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     selectRepo: (path) => apply((m) => selectRepo(m, path)),
     removeRepo: (path) => apply((m) => removeRepo(m, path)),
     openFile: (repo, filePath) => apply((m) => openFile(m, repo, filePath)),
+    openArtifactList: (repo) => apply((m) => openArtifactList(m, repo)),
+    openArtifact: (repo, artifactId, title) => apply((m) => openArtifact(m, repo, artifactId, title)),
     addClaudeTab: (repo) => apply((m) => addClaudeTab(m, repo)),
     selectTab: (repo, id) => apply((m) => selectTab(m, repo, id)),
     closeTab: (repo, id) => apply((m) => closeTab(m, repo, id)),

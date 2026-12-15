@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Plus, SquareTerminal, X, FileCode2, Cpu } from 'lucide-react';
+import { Plus, SquareTerminal, X, FileCode2, Cpu, Layers, Sparkles } from 'lucide-react';
 import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
 import { closeShell } from '../../lib/terminalApi';
@@ -11,6 +11,8 @@ import { dirtyKeyOf, useWorkspace } from './workspaceStore';
 // Monaco is heavy: it is only downloaded when a file is first opened.
 const EditorView = lazy(() => import('./EditorView'));
 const ClaudeChat = lazy(() => import('./ClaudeChat'));
+const ArtifactsPanel = lazy(() => import('./ArtifactsPanel'));
+const ArtifactView = lazy(() => import('./ArtifactView'));
 
 function TabStrip({
   tabs,
@@ -49,6 +51,8 @@ function TabStrip({
             {t.kind === 'editor' && <FileCode2 size={12} />}
             {t.kind === 'claude' && <Cpu size={12} />}
             {t.kind === 'terminal' && <SquareTerminal size={12} />}
+            {t.kind === 'artifacts' && <Layers size={12} />}
+            {t.kind === 'artifact' && <Sparkles size={12} />}
             {tabLabel(t, tabs)}
             {dirty?.(t) && (
               <span aria-label="Unsaved changes" style={{ color: 'var(--color-warning, #f59e0b)' }}>
@@ -161,9 +165,28 @@ export function Workbench() {
               >
                 <Plus size={14} />
               </button>
+              <button
+                type="button"
+                className="metal-btn ml-1 mb-1"
+                style={{ padding: '0.15rem 0.4rem' }}
+                aria-label="Artifacts"
+                title="Artifacts made by the Claude Code windows"
+                disabled={!activeRepo}
+                onClick={() => activeRepo && state.openArtifactList(activeRepo)}
+              >
+                <Layers size={14} />
+              </button>
             </TabStrip>
             <div className="metal-well flex-1 min-h-0">
-              {activeRepo && activeTab?.kind === 'editor' && activeTab.path ? (
+              {activeRepo && activeTab?.kind === 'artifacts' ? (
+                <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
+                  <ArtifactsPanel onOpen={(a) => state.openArtifact(activeRepo, a.id, a.title)} />
+                </Suspense>
+              ) : activeRepo && activeTab?.kind === 'artifact' && activeTab.artifact ? (
+                <Suspense fallback={<Placeholder title={activeTab.title} text="Loading…" />}>
+                  <ArtifactView key={activeTab.artifact} artifactId={activeTab.artifact} />
+                </Suspense>
+              ) : activeRepo && activeTab?.kind === 'editor' && activeTab.path ? (
                 <Suspense fallback={<Placeholder title="Editor" text="Starting the editor…" />}>
                   <EditorView path={activeTab.path} repoPath={activeRepo} openPaths={openEditorPaths(useWorkspace.getState())} />
                 </Suspense>

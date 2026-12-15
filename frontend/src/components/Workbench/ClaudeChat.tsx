@@ -1,12 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, FileText, Loader2, Paperclip, Send, Square, TerminalSquare, X } from 'lucide-react';
+import { Check, FileText, Layers, Loader2, Paperclip, Send, Square, TerminalSquare, X } from 'lucide-react';
 
 import type { ChatKind, FileAttachment, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
 import { MAX_ATTACHMENTS, classify, textOrNull } from '../../lib/attachments';
+import { artifactFromResult, isArtifactTool } from './artifactModel';
 import { jarvisAsk, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
+import { useWorkspace } from './workspaceStore';
 import { rememberFor, withRemembered } from './customRules';
 import ComposerBar from './ComposerBar';
 import FileChanges from './FileChanges';
@@ -441,6 +443,9 @@ function BlockView({ block }: { block: Block }) {
 function ToolBlockView({ block }: { block: Extract<Block, { kind: 'tool' }> }) {
   const summary = toolSummary(block.name, block.input);
   const running = !block.result;
+  // A page or a table made by the window: a button opens it in a tab.
+  const artifact =
+    isArtifactTool(block.name) && block.result && !block.result.isError ? artifactFromResult(block.result.text) : null;
   // The diff (Monaco) is only built once the card is opened.
   const [opened, setOpened] = useState(false);
   return (
@@ -457,6 +462,23 @@ function ToolBlockView({ block }: { block: Extract<Block, { kind: 'tool' }> }) {
         <span className="min-w-0 flex-1 truncate font-mono" style={{ color: 'var(--color-text-tertiary)' }} title={summary}>
           {summary}
         </span>
+        {artifact && (
+          <button
+            type="button"
+            className="metal-btn shrink-0 flex items-center gap-1"
+            style={{ padding: '0.1rem 0.45rem' }}
+            title={`Open "${artifact.title}" in a tab`}
+            onClick={(e) => {
+              // The card is a <details>: do not fold it when the button is pressed.
+              e.preventDefault();
+              e.stopPropagation();
+              const repo = useWorkspace.getState().activeRepo;
+              if (repo) useWorkspace.getState().openArtifact(repo, artifact.id, artifact.title);
+            }}
+          >
+            <Layers size={12} /> Open
+          </button>
+        )}
         {running ? (
           <Loader2 size={12} className="animate-spin" aria-label="Running" />
         ) : block.result?.isError ? (

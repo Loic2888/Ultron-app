@@ -14,6 +14,8 @@ import {
   ensureTerminal,
   fromPersisted,
   initialState,
+  openArtifact,
+  openArtifactList,
   openEditorPaths,
   openFile,
   removeRepo,
@@ -373,5 +375,35 @@ describe('deleting and renaming files with open tabs', () => {
   it('leaves the state untouched when nothing matches', () => {
     const s = withFiles();
     expect(renameEditorsUnder(s, '/nowhere', '/else')).toBe(s);
+  });
+});
+
+describe('artifact tabs', () => {
+  it('opens the list once per repo', () => {
+    let s = openArtifactList(two(), B.path);
+    const first = s.sessions[B.path].tabs.find((t) => t.kind === 'artifacts');
+    expect(first).toBeTruthy();
+    s = openArtifactList(addClaudeTab(s, B.path), B.path);
+    expect(s.sessions[B.path].tabs.filter((t) => t.kind === 'artifacts')).toHaveLength(1);
+    expect(s.sessions[B.path].activeTab).toBe(first?.id);
+  });
+  it('opens an artifact in its own tab and brings an open one to the front', () => {
+    let s = openArtifact(two(), B.path, 'a-0123456789ab', 'Recette CRM');
+    const tab = s.sessions[B.path].tabs[0];
+    expect(tab).toMatchObject({ kind: 'artifact', artifact: 'a-0123456789ab', title: 'Recette CRM' });
+    s = openFile(s, B.path, '/home/u/b/x.ts');
+    s = openArtifact(s, B.path, 'a-0123456789ab', 'Recette CRM');
+    expect(s.sessions[B.path].tabs.filter((t) => t.kind === 'artifact')).toHaveLength(1);
+    expect(s.sessions[B.path].activeTab).toBe(tab.id);
+  });
+  it('keeps a long title short and does nothing for an unknown repo', () => {
+    const s = openArtifact(two(), B.path, 'a-0123456789ab', 'x'.repeat(100));
+    expect(s.sessions[B.path].tabs[0].title).toHaveLength(40);
+    expect(openArtifact(two(), '/nope', 'a-0123456789ab', 't')).toEqual(two());
+  });
+  it('does not save artifact tabs for the next start (they are re-opened on demand)', () => {
+    const s = openArtifactList(openArtifact(two(), B.path, 'a-0123456789ab', 't'), B.path);
+    const back = fromPersisted(toPersisted(s));
+    expect(back.sessions[B.path].tabs.filter((t) => t.kind === 'artifact' || t.kind === 'artifacts')).toEqual([]);
   });
 });

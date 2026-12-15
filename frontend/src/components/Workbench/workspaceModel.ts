@@ -4,7 +4,7 @@
  * to test. Every function returns a new state and never mutates its input.
  */
 
-export type TabKind = 'claude' | 'editor' | 'terminal';
+export type TabKind = 'claude' | 'editor' | 'terminal' | 'artifact' | 'artifacts';
 
 export interface Tab {
   id: number;
@@ -16,6 +16,8 @@ export interface Tab {
   chat?: string;
   /** Id of the shell on the server (terminal tabs only): lets a reloaded page re-attach to it. */
   shell?: string;
+  /** Artifact id (viewer tabs only). */
+  artifact?: string;
 }
 
 /** A shell id as the server makes it (uuid4 hex): anything else is not trusted. */
@@ -125,6 +127,28 @@ export function openFile(s: WorkspaceState, repo: string, filePath: string): Wor
   const existing = session.tabs.find((t) => t.kind === 'editor' && t.path === filePath);
   if (existing) return withSession(s, repo, (x) => ({ ...x, activeTab: existing.id }));
   const tab: Tab = { id: s.nextId, kind: 'editor', title: basename(filePath), path: filePath };
+  const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
+  return { ...next, nextId: s.nextId + 1 };
+}
+
+/** The list of artifacts: one such tab per repo. */
+export function openArtifactList(s: WorkspaceState, repo: string): WorkspaceState {
+  const session = s.sessions[repo];
+  if (!session) return s;
+  const existing = session.tabs.find((t) => t.kind === 'artifacts');
+  if (existing) return withSession(s, repo, (x) => ({ ...x, activeTab: existing.id }));
+  const tab: Tab = { id: s.nextId, kind: 'artifacts', title: 'Artifacts' };
+  const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
+  return { ...next, nextId: s.nextId + 1 };
+}
+
+/** One artifact in its own tab (an already open one is just brought to the front). */
+export function openArtifact(s: WorkspaceState, repo: string, artifactId: string, title: string): WorkspaceState {
+  const session = s.sessions[repo];
+  if (!session) return s;
+  const existing = session.tabs.find((t) => t.kind === 'artifact' && t.artifact === artifactId);
+  if (existing) return withSession(s, repo, (x) => ({ ...x, activeTab: existing.id }));
+  const tab: Tab = { id: s.nextId, kind: 'artifact', title: title.slice(0, 40) || 'Artifact', artifact: artifactId };
   const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
   return { ...next, nextId: s.nextId + 1 };
 }

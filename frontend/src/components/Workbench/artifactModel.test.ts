@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+
+import viteConfig from '../../../vite.config.ts?raw';
+
+import {
+  ARTIFACT_CSP,
+  buildSrcdoc,
+  artifactFromResult,
+  csvTable,
+  isArtifactTool,
+  jsonTable,
+  parseCsv,
+  sizeLabel,
+  whenLabel,
+} from './artifactModel';
+
+describe('artifact tool results', () => {
+  it('knows the two tools that make something to open', () => {
+    expect(isArtifactTool('mcp__artifacts__artifact_create')).toBe(true);
+    expect(isArtifactTool('mcp__artifacts__artifact_update')).toBe(true);
+    expect(isArtifactTool('mcp__artifacts__artifact_list')).toBe(false);
+    expect(isArtifactTool('mcp__other__artifact_create')).toBe(false);
+  });
+  it('reads the id and title of a result, and nothing else', () => {
+    expect(artifactFromResult('{"id":"a-0123456789ab","title":"Plan"}')).toEqual({ id: 'a-0123456789ab', title: 'Plan' });
+    expect(artifactFromResult('{"id":"../etc","title":"x"}')).toBeNull();
+    expect(artifactFromResult('{"id":"a-0123456789ab\\n"}')).toBeNull();
+    expect(artifactFromResult('not json')).toBeNull();
+    expect(artifactFromResult('[1]')).toBeNull();
+  });
+});
+
+describe('the frame of an HTML artifact', () => {
+  it('puts our doctype and policy before the artifact, whatever it starts with', () => {
+    const evil = '<script>fetch("https://x")</script><!doctype html><head></head>';
+    const doc = buildSrcdoc(evil);
+    expect(doc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(doc.indexOf('Content-Security-Policy')).toBeLessThan(doc.indexOf('<script>'));
+    expect(doc.endsWith(evil)).toBe(true);
+  });
+  it('allows nothing from outside', () => {
+    expect(ARTIFACT_CSP).toContain("default-src 'none'");
+    expect(ARTIFACT_CSP).not.toMatch(/https?:|\*|connect-src|frame-src|'self'/);
+    expect(ARTIFACT_CSP).toContain('img-src data:');
+  });
+});
+
+describe('tables', () => {
+  it('reads quoted cells, doubled quotes, newlines inside quotes and CRLF', () => {
+    expect(parseCsv('a,b\r\n"x, y","say ""hi"""\r\n"l1\nl2",z')).toEqual([
+      ['a', 'b'],
+      ['x, y', 'say "hi"'],
+      ['l1\nl2', 'z'],
+    ]);
+  });
+  it('picks the separator from the first line', () => {
+    expect(parseCsv('a;b;c\n1;2;3')).toEqual([['a', 'b', 'c'], ['1', '2', '3']]);
+    expect(parseCsv('a\tb\n1\t2')).toEqual([['a', 'b'], ['1', '2']]);
+  });
+  it('drops a BOM and blank lines, and handles an empty text', () => {
+    expect(csvTable('﻿a,b\n\n1,2\n')).toEqual({ columns: ['a', 'b'], rows: [['1', '2']] });
+    expect(csvTable('')).toBeNull();
+  });
+  it('keeps the cells of a line that is longer than the header', () => {
+    expect(csvTable('a,b\n1,2,3,4')).toEqual({ columns: ['a', 'b', '', ''], rows: [['1', '2', '3', '4']] });
+  });
+  it('reads a CSV of the biggest size the server keeps (about a million short lines)', () => {
+    const text = 'a\n' + '1\n'.repeat(999_999);
+    const table = csvTable(text);
+    expect(table?.columns).toEqual(['a']);
+    expect(table?.rows).toHaveLength(999_999);
+  });
+  it('makes a table of a JSON array of objects, with the union of the keys', () => {
+    expect(jsonTable([{ a: 1 }, { a: 2, b: 'x' }, { b: null }])).toEqual({
+      columns: ['a', 'b'],
+      rows: [['1', ''], ['2', 'x'], ['', '']],
+    });
+    expect(jsonTable([{ n: { k: 1 } }])?.rows).toEqual([['{"k":1}']]);
+  });
+  it('does not make a table of anything else', () => {
+    expect(jsonTable({ a: 1 })).toBeNull();
+    expect(jsonTable([])).toBeNull();
+    expect(jsonTable([1, 2])).toBeNull();
+    expect(jsonTable([{ a: 1 }, [2]])).toBeNull();
+  });
+});
+
+describe('labels', () => {
+  const now = new Date(2026, 11, 15, 12, 0, 0);
+  const at = (d: Date) => d.getTime() / 1000;
+  it('says how long ago', () => {
+    expect(whenLabel(at(new Date(2026, 11, 15, 11, 59, 30)), now)).toBe('just now');
+    expect(whenLabel(at(new Date(2026, 11, 15, 11, 30, 0)), now)).toBe('30 min ago');
+    expect(whenLabel(at(new Date(2026, 11, 15, 8, 5, 0)), now)).toBe('today 08:05');
+    expect(whenLabel(at(new Date(2026, 11, 14, 14, 3, 0)), now)).toBe('yesterday 14:03');
+    expect(whenLabel(at(new Date(2026, 10, 2, 9, 0, 0)), now)).toBe('02/11/2026');
+  });
+  it('shows sizes', () => {
+    expect(sizeLabel(500)).toBe('500 B');
+    expect(sizeLabel(2048)).toBe('2.0 KB');
+    expect(sizeLabel(3_000_000)).toBe('2.9 MB');
+  });
+});
+
+describe('the page that shows artifacts', () => {
+  it('has a policy that stops a frame from sending itself to another site, in dev too', () => {
+    expect(viteConfig).toContain("frame-src 'self'");
+    expect(viteConfig).toContain("img-src 'self' data: blob:");
+  });
+});
