@@ -11,7 +11,7 @@ import type { ChatKind, CustomRules, PermissionMode } from '../../lib/claudeApi'
 import { parseUnifiedWindows } from '../../lib/planUsage';
 import { useAppStore } from '../../lib/store';
 import { WorkspaceError } from '../../lib/workspaceApi';
-import { emptyChat, reduceEvents, type ChatModel } from './claudeModel';
+import { emptyChat, isWorking, reduceEvents, type ChatModel } from './claudeModel';
 import { loadRules, saveRules } from './customRules';
 
 const STORAGE_KEY = 'openjarvis.workbench.chats';
@@ -35,6 +35,8 @@ export interface ChatState {
   startedAt: number | null;
   /** A message or an answer is being sent (disables the buttons briefly). */
   sending: boolean;
+  /** The chat finished its work and waits for the user (green dot); cleared when it works again. */
+  finished: boolean;
 }
 
 interface Saved {
@@ -116,8 +118,22 @@ export const useClaude = create<Store>((set, get) => {
       }
     }
     const before = chat.model.claudeSessionId;
-    const model = reduceEvents(chat.model, events);
-    patch(key, { model });
+    // Kept here, not in a component: a page change or a hidden repo must not lose
+    // the green dot. Events are folded one by one so a quick turn that arrives in a
+    // single batch still counts. The very first batch is the history replayed after
+    // a reload: it never lights the dot.
+    const replay = chat.model.lastSeq === -1;
+    let model = chat.model;
+    let finished = chat.finished;
+    for (const e of events) {
+      const was = isWorking(model);
+      model = reduceEvents(model, [e]);
+      const now = isWorking(model);
+      if (!replay && was && !now) finished = true;
+      else if (now) finished = false;
+    }
+    if (replay && !isWorking(model)) finished = false;
+    patch(key, { model, finished });
     if (model.claudeSessionId !== before) remember(key);
   };
 
@@ -220,6 +236,7 @@ export const useClaude = create<Store>((set, get) => {
               effort: existing?.effort ?? saved?.effort ?? null,
               startedAt: existing?.startedAt ?? null,
               sending: false,
+              finished: false,
             },
           },
         }));
@@ -298,7 +315,7 @@ export const useClaude = create<Store>((set, get) => {
       set((s) => ({
         chats: {
           ...s.chats,
-          [key]: { ...chat, sessionId: null, model: emptyChat(), status: 'starting', error: '', startedAt: null },
+          [key]: { ...chat, sessionId: null, model: emptyChat(), status: 'starting', error: '', startedAt: null, finished: false },
         },
       }));
       if (old) await api.closeSession(old).catch(() => undefined);

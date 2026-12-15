@@ -6,7 +6,6 @@ import { isWorking } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { CloneDialog } from './CloneDialog';
 import { FolderPicker } from './FolderPicker';
-import { trackFinished } from './repoStatus';
 import { basename } from './workspaceModel';
 import { dirtyKeyOf, useWorkspace } from './workspaceStore';
 
@@ -22,8 +21,6 @@ export function RepoSwitcher() {
 
   const [picking, setPicking] = useState(false);
   const [cloning, setCloning] = useState(false);
-  // Chats that finished their turn and wait for the user's next message.
-  const [finishedChats, setFinishedChats] = useState<ReadonlySet<string>>(new Set());
   const sessions = useWorkspace((s) => s.sessions);
   // Per repo: is a Claude chat working, or does it wait for an answer?
   const chatStates = useClaude((s) => s.chats);
@@ -34,19 +31,8 @@ export function RepoSwitcher() {
       return !!c && isWorking(c.model);
     });
   const waitingFor = (repoPath: string) => repoChats(repoPath).some((k) => (chatStates[k]?.model.approvals.length ?? 0) > 0);
-  const allChats = repos.flatMap((r) => repoChats(r.path));
-  const busyNow: Record<string, boolean> = {};
-  for (const k of allChats) busyNow[k] = !!chatStates[k] && isWorking(chatStates[k].model);
-  const busyKey = allChats.map((k) => `${k}:${busyNow[k] ? 1 : 0}`).join('|');
-  const prevBusy = useRef<Record<string, boolean>>({});
-  // A chat that stopped working keeps its green dot until the user answers it
-  // or closes it: viewing the repo does not clear it.
-  useEffect(() => {
-    setFinishedChats((f) => trackFinished(prevBusy.current, busyNow, f));
-    prevBusy.current = busyNow;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busyKey]);
-  const finishedIn = (repoPath: string) => repoChats(repoPath).some((k) => finishedChats.has(k));
+  // Green: a window of this repo finished and waits for the user (kept by the chat store).
+  const finishedIn = (repoPath: string) => repoChats(repoPath).some((k) => !!chatStates[k]?.finished);
   const [branches, setBranches] = useState<Record<string, string | null>>({});
   const rootRef = useRef<HTMLDivElement | null>(null);
 

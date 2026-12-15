@@ -179,6 +179,66 @@ describe('a chat freed to make room for another', () => {
   });
 });
 
+describe('the finished flag (green dot of a repo)', () => {
+  const ev = (seq: number, e: Record<string, unknown>) => ({ seq, ...e }) as unknown as api.ServerEvent;
+  const userMsg = (seq: number) => ev(seq, { type: 'jarvis', kind: 'user_message', text: 'go' });
+  const done = (seq: number) => ev(seq, { type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+
+  /** A stream that stays open and lets the test push events later. */
+  const live = () => {
+    let push: (events: api.ServerEvent[]) => void = () => undefined;
+    m.streamEvents.mockImplementation(async (_id, _after, on, signal) => {
+      push = on;
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    });
+    return (events: api.ServerEvent[]) => push(events);
+  };
+
+  it('lights up when a working chat stops, and stays on whatever the user looks at', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0)]);
+    expect(useClaude.getState().chats.k1.finished).toBe(false);
+    send([done(1)]);
+    expect(useClaude.getState().chats.k1.finished).toBe(true);
+    await useClaude.getState().open('k1', '/home/u/a'); // the user opens the repo
+    expect(useClaude.getState().chats.k1.finished).toBe(true);
+  });
+
+  it('goes out when the user answers (the chat works again)', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]);
+    send([userMsg(2)]);
+    expect(useClaude.getState().chats.k1.finished).toBe(false);
+  });
+
+  it('does not light up for a history replayed after a reload', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]); // the whole history, first batch
+    expect(useClaude.getState().chats.k1.finished).toBe(false);
+  });
+
+  it('counts a quick turn that arrives in one batch, once the history is in', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    send([userMsg(0), done(1)]); // history
+    send([userMsg(2), done(3)]); // a live turn, delivered together
+    expect(useClaude.getState().chats.k1.finished).toBe(true);
+  });
+
+  it('waits for the sub-agents too: not finished while background tasks run', async () => {
+    const send = live();
+    await useClaude.getState().open('k1', '/home/u/a');
+    const tasks = ev(1, { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a' }] });
+    send([userMsg(0), tasks, done(2)]);
+    expect(useClaude.getState().chats.k1.finished).toBe(false);
+    send([ev(3, { type: 'system', subtype: 'background_tasks_changed', tasks: [] })]);
+    expect(useClaude.getState().chats.k1.finished).toBe(true);
+  });
+});
+
 describe('a Jarvis chat', () => {
   it('is created with the jarvis kind and keeps it', async () => {
     await useClaude.getState().open('jarvis', '/home/u', 'jarvis');

@@ -34,6 +34,7 @@ const chatState = (over: Omit<Partial<ChatState>, 'model'> & { model?: Partial<C
     effort: null,
     startedAt: null,
     sending: false,
+    finished: false,
     model: { ...emptyChat(), ...model },
     ...rest,
   };
