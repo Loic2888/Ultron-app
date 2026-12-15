@@ -369,7 +369,7 @@ reste **sur la machine** : `~/.openjarvis/artifacts/<id>/` (`meta.json` + `v1.ht
 modification, les 20 dernières gardées). Types `html`, `markdown`, `csv`, `json` (json validé) ; 2 Mo par
 version, 200 artefacts, identifiants `a-<12 hex>` (pas de `..`), titre nettoyé ; le journal note le titre,
 jamais le contenu (catégorie `artifacts`). Routes `GET/POST /v1/artifacts`, `GET/PUT /v1/artifacts/{id}`
-(mêmes barrières que les fichiers). Les **4 outils exacts** `mcp__artifacts__artifact_*` sont acceptés sans
+(mêmes barrières que les fichiers). Les **5 outils exacts** `mcp__artifacts__artifact_*` (create, update, list, read, import) sont acceptés sans
 carte (`decide()`, comparaison au nom complet) : ils n'écrivent que dans ce dossier, sous un verrou
 `flock` (plusieurs fenêtres peuvent écrire en même temps sans perdre de version). Pas le chat Jarvis.
 Vérifié avec un vrai `claude` (haiku : création et liste). **Affichage** (#82, `ArtifactsPanel.tsx`,
@@ -389,8 +389,11 @@ de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la pa
 importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo)
 → un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
 **sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
-Excel a gardée (sinon la formule en texte), fichier refusé s'il se décompresse à plus de 60 Mo ou déclare des
-entités XML ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
+Excel a gardée (sinon la formule en texte), **lue en flux** ligne par ligne (la mémoire ne dépend pas de la
+taille de la feuille : essayé avec un fichier de 300 000 lignes dans 1,2 Go de mémoire virtuelle au plus ; une
+feuille de 1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 1 million de cellules ou
+200 000 lignes et le dit), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
+60 Mo, tout `DOCTYPE` ou entité XML refusé par le parseur lui-même (n'importe où dans le fichier) ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
 en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractères par cellule, 2 Mo (des lignes sont
 retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
 fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, français et anglais) ; mêmes tableaux

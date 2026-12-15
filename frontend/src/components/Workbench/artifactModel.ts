@@ -173,9 +173,11 @@ export function parseSheets(content: string): Sheet[] {
 export type Status = 'pass' | 'fail' | 'todo';
 
 const PASS = /^(ok|pass|passed|success|succes|succès|réussi|reussi|réussie|vrai|true|oui|yes|validé|valide|done|terminé)(?![\p{L}\p{N}])/iu;
-const FAIL = /^(ko|fail|failed|failure|échec|echec|erreur|error|non|no|faux|false|refusé|bloquant)(?![\p{L}\p{N}])/iu;
+const FAIL = /^(ko|fail|failed|failure|échec|echec|erreur|error|faux|false|refusé|bloquant)(?![\p{L}\p{N}])/iu;
 const TODO =
-  /^(à confirmer|a confirmer|à faire|a faire|todo|to do|pending|en attente|en cours|bloqué|bloque|blocked|n\/a|na|partiel|partial|non testable|à vérifier|a verifier|inconnu|unknown)(?![\p{L}\p{N}])/iu;
+  /^(à confirmer|a confirmer|à faire|a faire|todo|to do|pending|en attente|en cours|bloqué|bloque|blocked|n\/a|na|partiel|partial|non testable|non applicable|not applicable|à vérifier|a verifier|inconnu|unknown)(?![\p{L}\p{N}])/iu;
+// "non" and "no" alone are a failure; "No comment" or "Non applicable" are not.
+const FAIL_WORD = /^(non|no)$/iu;
 const PASS_MARK = /^[✔✓✅☑]/u;
 const FAIL_MARK = /^[✖✗✘❌❎]/u;
 
@@ -186,7 +188,7 @@ export function statusOf(cell: string): Status | null {
   // "non testable" starts with "non": the longer phrases are checked first.
   if (TODO.test(text)) return 'todo';
   if (PASS.test(text) || PASS_MARK.test(text)) return 'pass';
-  if (FAIL.test(text) || FAIL_MARK.test(text)) return 'fail';
+  if (FAIL.test(text) || FAIL_WORD.test(text) || FAIL_MARK.test(text)) return 'fail';
   return null;
 }
 

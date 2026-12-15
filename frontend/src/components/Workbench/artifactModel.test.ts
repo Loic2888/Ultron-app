@@ -153,6 +153,9 @@ describe('status words', () => {
     expect(statusOf('Connexion avec le compte Core Team')).toBeNull();
     expect(statusOf('x'.repeat(60))).toBeNull();
     expect(statusOf('Non')).toBe('fail');
+    expect(statusOf('Non applicable')).toBe('todo');
+    expect(statusOf('No comment')).toBeNull();
+    expect(statusOf('Nonobstant')).toBeNull();
   });
   it('finds the status columns only when the column is really made of statuses', () => {
     const table = {
