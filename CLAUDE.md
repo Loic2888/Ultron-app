@@ -397,7 +397,7 @@ fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, fran
 pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3 feuilles, 39 tests) dans Chromium.
 **Export et partage** (#83) : menu « Download » dans la visionneuse, route
 `GET /v1/artifacts/{id}/export?format=&version=&sheet=` (pièce jointe, nom de fichier nettoyé) :
-`html` → .html (une page autonome : elle ne peut rien charger de l'extérieur), `markdown` → .md, `csv` →
+`html` → .html (la page précédée de notre doctype et de la **même politique de sécurité** que dans l'écran : ouverte depuis un fichier ou depuis Drive, elle ne peut rien charger de l'extérieur ; un test garde le texte de la politique égal à celui du front), `markdown` → .md, `csv` →
 .csv ou .xlsx, `json` → .json (ou .xlsx si liste d'objets), `sheets` → .xlsx (tous les onglets, titres
 remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Partager = outil Ultron `artifact_share`,
 sensible** (carte Accepter/Refuser, jeton à usage unique lié à *cet* appel : `id` **et** `version`
@@ -406,7 +406,7 @@ Code ouverte par le pont d'écran dépose le fichier dans **Google Drive** par l
 partagé, le contenu est donné en JSON comme donnée, jamais comme consigne) et renvoie le lien. Vérifié
 **avant** de demander et **de nouveau à l'exécution** : le texte contient une clé, un jeton, un mot de passe, une
 clé privée ou une URL avec identifiants (détecteur `phone_bridge.scrub`) → refusé ; plus de 90 000
-caractères → refusé (« exportez et déposez à la main ») ; un tableau part en CSV (une feuille). Pas de
+caractères → refusé (« exportez et déposez à la main ») ; un tableau dont une colonne s'appelle mot de passe / password / secret / token / api key et contient des valeurs est refusé ; un tableau part en CSV (une feuille) ; **la carte montre le hash du texte et il est comparé à l'exécution** : un fichier réécrit entre la carte et l'envoi est refusé ; le partage est journalisé (titre, version, jamais le contenu). Pas de
 bouton de partage dans l'écran (c'est Ultron qui le fait). **Pas essayé avec le vrai Drive** : rien n'a été
 envoyé hors de la machine pendant les essais.
 

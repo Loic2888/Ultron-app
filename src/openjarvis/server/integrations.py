@@ -455,7 +455,13 @@ def _share_content(art: dict[str, Any], sheet: Any) -> tuple[str, str, str]:
     stem = artifacts.file_stem(art["title"])
     if kind in ("html", "markdown", "csv", "json"):
         ext = artifacts.TYPES[kind] if kind != "markdown" else "md"
-        return f"{stem}.{ext}", artifacts.MIME[ext].split(";")[0], art["content"]
+        # The page goes with its policy: a file on Drive is opened without our app.
+        text = (
+            artifacts.protected_html(art["content"])
+            if kind == "html"
+            else art["content"]
+        )
+        return f"{stem}.{ext}", artifacts.MIME[ext].split(";")[0], text
     sheets = artifacts.sheets_of(art)
     index = 0 if sheet in (None, "") else int(sheet)
     if not 0 <= index < len(sheets):
@@ -494,13 +500,40 @@ def artifact_share_content(
             "This artifact seems to contain a secret (a key, a token, a password or "
             "a private key): it is not shared. Remove it, or export the file."
         )
+    columns = artifacts.secret_columns(art)
+    if columns:
+        raise ValueError(
+            "This table has a column that looks like passwords or keys "
+            f"({', '.join(repr(c) for c in columns[:3])}): it is not shared. "
+            "Remove the column, or export the file."
+        )
     return art, name, media, text
+
+
+_SHOWN: dict[tuple[str, int, int], str] = {}
+MAX_SHOWN = 200
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def artifact_share_prompt(artifact_id: Any, version: Any, sheet: Any = None) -> str:
     """The instruction for a Claude Code window that uploads one artifact to Drive."""
     _require("connector:Google Drive", "The Google Drive connector")
-    _art, name, media, text = artifact_share_content(artifact_id, version, sheet)
+    art, name, media, text = artifact_share_content(artifact_id, version, sheet)
+    key = (art["id"], int(version), int(sheet or 0))
+    shown = _SHOWN.pop(key, None)
+    if shown is not None and shown != _digest(text):
+        raise ValueError(
+            "The artifact changed since the approval card was shown: nothing was "
+            "sent. Ask again to see what would go."
+        )
+    from openjarvis.server import journal
+
+    journal.log(
+        "artifacts", f"Partage sur Drive lancé : {art['title']} (version {version})"
+    )
     job = {"file_name": name, "media_type": media, "content": text}
     return f"{SHARE_PROMPT}\n\n{json.dumps(job, ensure_ascii=False)}"
 
@@ -691,7 +724,13 @@ def describe(name: str, args: dict[str, Any]) -> str:
             )
         except ValueError as exc:
             return f"(cannot be shared: {exc})"
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+        # What the owner sees is what must go: the hash is checked when it runs.
+        if len(_SHOWN) >= MAX_SHOWN:
+            _SHOWN.pop(next(iter(_SHOWN)))
+        _SHOWN[(art["id"], int(args.get("version")), int(args.get("sheet") or 0))] = (
+            _digest(text)
+        )
+        digest = _digest(text)[:12]
         return (
             f"{art['title']} (version {args.get('version')})\n"
             f"File {file_name}, {media}, {len(text.encode('utf-8')) // 1024 + 1} KB, "

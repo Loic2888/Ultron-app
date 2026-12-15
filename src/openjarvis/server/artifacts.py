@@ -421,6 +421,50 @@ MIME = {
 }
 
 
+#: The policy that goes in front of an HTML artifact, in the app and in a download.
+#: Same text as `ARTIFACT_CSP` in `frontend/.../artifactModel.ts` (a test checks).
+ARTIFACT_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data:; font-src data:; media-src data:"
+)
+
+
+def protected_html(html: str) -> str:
+    """A page with our doctype and policy first, so it loads nothing from outside.
+
+    Opened from a file (a download, a Drive file) it has no app around it: the
+    policy must travel with it. It comes before any of the artifact's own markup.
+    """
+    return (
+        '<!doctype html><meta http-equiv="Content-Security-Policy" '
+        f'content="{ARTIFACT_CSP}">{html}'
+    )
+
+
+_SECRET_HEADER = re.compile(
+    r"(?i)pass(?:word|wd)?\b|mot\s*de\s*passe|\bmdp\b|secret|token|api[\s_-]*key|"
+    r"cl[ée]\s*(?:api|secr)"
+)
+
+
+def secret_columns(art: dict[str, Any]) -> list[str]:
+    """Names of the table columns that look like passwords or keys and hold values."""
+    if art["type"] not in ("csv", "json", "sheets"):
+        return []
+    try:
+        sheets = sheets_of(art)
+    except (ArtifactError, ValueError):
+        return []
+    found: list[str] = []
+    for sheet in sheets:
+        for i, name in enumerate(sheet["columns"]):
+            if not _SECRET_HEADER.search(name):
+                continue
+            if any(len(r) > i and str(r[i]).strip() for r in sheet["rows"]):
+                found.append(name)
+    return found
+
+
 def file_stem(title: str) -> str:
     """A title as a safe file name (letters, digits, dot, dash; 80 characters)."""
     stem = re.sub(r"[^\w.-]+", "-", title.strip(), flags=re.UNICODE).strip("-.")
@@ -484,11 +528,9 @@ def export(
             f"A {kind} artifact can be exported as: {', '.join(EXPORTS.get(kind, ()))}."
         )
     name = f"{file_stem(art['title'])}.{fmt}"
-    if (
-        kind in ("html", "markdown")
-        or (kind == fmt)
-        or (kind == "json" and fmt == "json")
-    ):
+    if kind == "html":
+        return protected_html(art["content"]).encode("utf-8"), name, MIME[fmt]
+    if kind == "markdown" or kind == fmt:
         return art["content"].encode("utf-8"), name, MIME[fmt]
     sheets = sheets_of(art)
     if fmt == "csv":
