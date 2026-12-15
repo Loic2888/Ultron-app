@@ -390,11 +390,12 @@ importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivi
 → un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
 **sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
 Excel a gardée (sinon la formule en texte), **lue en flux** (la mémoire ne dépend pas de la taille d'une partie : un élément XML n'est gardé par son parent que
-s'il sert (`v`, `f`, `is`, `t`, `r`), le reste est vu, utilisé et jeté ; plafonds d'éléments par partie : 5 millions
-pour une feuille (elle est alors coupée et le dit), 3 millions pour les textes partagés et 200 000 pour
+s'il sert (`v`, `f`, `is`, `t`, `r`), le reste est vu, utilisé et jeté ; plafonds d'éléments par partie : 1,5 million
+pour une feuille (elle est alors coupée et le dit), profondeur d'imbrication 64 niveaux (un vrai classeur en a
+environ 8 ; au-delà le fichier est refusé : la récursion et la pile étaient sans limite), 3 millions pour les textes partagés et 200 000 pour
 workbook, styles et relations (fichier refusé) ; essayé avec 300 000 lignes, 2,5 millions de balises vides après
 la feuille, 1 million de `<si/>` ou de balises dans les styles, dans 600 Mo de mémoire virtuelle ; une feuille de
-1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 1 million de cellules ou 200 000
+1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 500 000 cellules ou 200 000
 lignes et le dit ; le texte entre balises n'est gardé que pour `t`, `v`, `f`, ramassé par morceaux et collé une
 seule fois (le coller morceau après morceau était quadratique : 81 Ko de sauts de ligne bloquaient la lecture des
 heures), 1 million de caractères au plus par élément), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de

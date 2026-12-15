@@ -543,3 +543,45 @@ def test_the_text_of_a_cell_is_clipped_not_kept_whole():
         raw_book(sheet_xml(rows)), max_sheets=5, max_rows=10, max_cols=10, max_cell=100
     )
     assert sheet["rows"][0][0] == "w" * 100
+
+
+# ---- how deep the XML goes -------------------------------------------------------------
+
+
+def test_a_deeply_nested_text_is_refused_with_a_reason_not_a_crash():
+    depth = 1100
+    nested = "<r>" * depth + "<t>deep</t>" + "</r>" * depth
+    shared = (
+        f'<?xml version="1.0"?><sst xmlns="{MAIN_NS}"><si>{nested}</si></sst>'
+    ).encode()
+    with pytest.raises(xlsx.XlsxError, match="nested too deeply"):
+        xlsx.read_workbook(
+            raw_book(
+                sheet_xml("<row><c><v>1</v></c></row>"),
+                {"xl/sharedStrings.xml": shared},
+            ),
+            **CAPS,
+        )
+    inline = '<row><c t="inlineStr"><is>' + nested + "</is></c><c><v>1</v></c></row>"
+    with pytest.raises(xlsx.XlsxError, match="nested too deeply"):
+        xlsx.read_workbook(raw_book(sheet_xml(inline)), **CAPS)
+
+
+def test_millions_of_nested_elements_are_refused_at_once_in_a_small_memory(tmp_path):
+    n = 3_000_000
+    xml = (
+        f'<?xml version="1.0"?><worksheet xmlns="{MAIN_NS}"><sheetData>'
+        '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+        f"</sheetData>{'<a>' * n}{'</a>' * n}</worksheet>"
+    )
+    path = tmp_path / "deep.xlsx"
+    path.write_bytes(raw_book(xml))
+    result = _probe(path, 600_000_000)
+    assert result["ok"] is False and "nested too deeply" in result["error"]
+    assert result["s"] < 8
+
+
+def test_a_normal_workbook_is_far_below_the_depth_limit():
+    assert xlsx.MAX_DEPTH >= 16
+    (sheet,) = xlsx.read_workbook(book({"S": [["a", "b"], ["1", "2"]]}), **CAPS)
+    assert sheet["rows"] == [["1", "2"]]
