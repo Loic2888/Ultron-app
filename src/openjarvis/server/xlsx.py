@@ -39,10 +39,9 @@ class XlsxError(Exception):
 
 MAX_SHARED_CHARS = 40_000_000  # all the shared text of a workbook, once clipped
 MAX_SCAN_ROWS = 200_000  # a sheet is not read further: the rest is only said to exist
-MAX_SCAN_CELLS = 1_000_000  # bounds the time: about 7 seconds at the worst
-MAX_SHEET_ELEMENTS = (
-    5_000_000  # XML elements read from one sheet before it is cut short
-)
+MAX_SCAN_CELLS = 500_000  # bounds the time: a few seconds at the worst
+# XML elements read from one sheet before it is cut short (about 7 microseconds each).
+MAX_SHEET_ELEMENTS = 1_500_000
 MAX_SST_ELEMENTS = 3_000_000  # shared strings (one `si` plus its runs, per string)
 MAX_SMALL_ELEMENTS = 200_000  # workbook, styles and relations
 # The only elements a parent keeps: everything else is seen as an event, used and
@@ -52,6 +51,7 @@ CELL_PARTS = frozenset({"v", "f", "is", "t", "r"})
 # in pieces and joined once: gluing piece to piece again and again is quadratic).
 TEXT_TAGS = frozenset({"t", "v", "f"})
 MAX_TEXT = 1_000_000
+MAX_DEPTH = 64  # a real workbook is about 8 levels deep
 PREAMBLE_MAX = 20  # title lines kept above a table
 MAX_COL_INDEX = 20_000  # wider than any real sheet; also guards a bad `r="ZZZZZ1"`
 
@@ -104,10 +104,13 @@ class _El:
         return next((c for c in self.children if c.tag == tag), None)
 
     def iter(self, tag: str):
-        for child in self.children:
+        """The descendants named ``tag``, in document order (a loop: no recursion)."""
+        todo = list(reversed(self.children))
+        while todo:
+            child = todo.pop()
             if child.tag == tag:
                 yield child
-            yield from child.iter(tag)
+            todo.extend(reversed(child.children))
 
     def __iter__(self):
         return iter(self.children)
@@ -143,6 +146,8 @@ def _stream(reader: _Reader, attach: Optional[frozenset[str]] = None, limit: int
     def start(name: str, attrs: dict[str, str]) -> None:
         nonlocal count
         count += 1
+        if len(stack) >= MAX_DEPTH:
+            raise XlsxError("A part of this file is nested too deeply: refused.")
         if limit and count > limit:
             raise _TooMany("This part of the file has too many elements.")
         local = name.rpartition(" ")[2]
