@@ -408,3 +408,96 @@ def test_a_sheet_with_too_many_cells_is_cut_short_and_said_so(monkeypatch):
     )
     (sheet,) = xlsx.read_workbook(raw_book(sheet_xml(rows)), **CAPS)
     assert sheet["truncated"] is True and 100 < len(sheet["rows"]) < 400
+
+
+# ---- a few bytes of empty tags must not stand for gigabytes of elements ------------------
+
+_PROBE = """
+import resource, sys, json, time
+resource.setrlimit(resource.RLIMIT_AS, (int(sys.argv[3]), int(sys.argv[3])))
+from openjarvis.server import xlsx
+for assignment in sys.argv[4:]:
+    name, _, value = assignment.partition("=")
+    setattr(xlsx, name, int(value))
+t = time.time()
+try:
+    s = xlsx.read_workbook(sys.argv[1], max_sheets=20, max_rows=5000, max_cols=100, max_cell=2000)
+    print(json.dumps({"ok": True, "rows": len(s[0]["rows"]), "truncated": s[0]["truncated"], "s": round(time.time() - t, 1)}))
+except xlsx.XlsxError as exc:
+    print(json.dumps({"ok": False, "error": str(exc), "s": round(time.time() - t, 1)}))
+"""
+
+
+def _probe(path, limit_bytes, **constants):
+    import subprocess
+    import sys
+
+    args = [f"{k}={v}" for k, v in constants.items()]
+    out = subprocess.run(
+        [sys.executable, "-c", _PROBE, str(path), "-", str(limit_bytes), *args],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert out.returncode == 0, out.stderr[-500:]
+    return json.loads(out.stdout)
+
+
+def test_empty_tags_after_the_sheet_data_do_not_pile_up_in_memory(tmp_path):
+    junk = "<a/>" * 2_500_000
+    xml = (
+        f'<?xml version="1.0"?><worksheet xmlns="{MAIN_NS}"><sheetData>'
+        '<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+        "<row><c><v>1</v></c><c><v>2</v></c></row>"
+        f"</sheetData>{junk}</worksheet>"
+    )
+    path = tmp_path / "junk.xlsx"
+    path.write_bytes(raw_book(xml))
+    assert path.stat().st_size < 100_000
+    # The old reader kept every element: more than 600 MB for these 2.5 million.
+    result = _probe(path, 600_000_000)
+    assert result["ok"] is True and result["rows"] == 1
+
+
+def test_millions_of_empty_shared_strings_or_styles_are_refused_not_read(tmp_path):
+    sst = (
+        f'<?xml version="1.0"?><sst xmlns="{MAIN_NS}">' + "<si/>" * 1_000_000 + "</sst>"
+    )
+    path = tmp_path / "sst.xlsx"
+    path.write_bytes(
+        raw_book(
+            sheet_xml("<row><c><v>1</v></c></row>"),
+            {"xl/sharedStrings.xml": sst.encode()},
+        )
+    )
+    result = _probe(path, 600_000_000, MAX_SST_ELEMENTS=200_000)
+    assert result["ok"] is False and "too many elements" in result["error"]
+
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{MAIN_NS}">'
+        + "<a/>" * 1_000_000
+        + "</styleSheet>"
+    )
+    path = tmp_path / "styles.xlsx"
+    path.write_bytes(
+        raw_book(
+            sheet_xml("<row><c><v>1</v></c></row>"), {"xl/styles.xml": styles.encode()}
+        )
+    )
+    result = _probe(path, 600_000_000)
+    assert result["ok"] is False and "too many elements" in result["error"]
+
+
+def test_a_sheet_with_more_elements_than_we_read_is_cut_short_and_said_so(tmp_path):
+    rows = "".join(
+        f'<row><c r="A{i}"><v>{i}</v></c><c r="B{i}"><v>{i}</v></c></row>'
+        for i in range(1, 3001)
+    )
+    path = tmp_path / "many.xlsx"
+    path.write_bytes(raw_book(sheet_xml(rows)))
+    result = _probe(path, 600_000_000, MAX_SHEET_ELEMENTS=1000)
+    assert (
+        result["ok"] is True
+        and result["truncated"] is True
+        and 0 < result["rows"] < 400
+    )

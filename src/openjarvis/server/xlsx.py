@@ -40,6 +40,14 @@ class XlsxError(Exception):
 MAX_SHARED_CHARS = 40_000_000  # all the shared text of a workbook, once clipped
 MAX_SCAN_ROWS = 200_000  # a sheet is not read further: the rest is only said to exist
 MAX_SCAN_CELLS = 1_000_000  # bounds the time: about 7 seconds at the worst
+MAX_SHEET_ELEMENTS = (
+    5_000_000  # XML elements read from one sheet before it is cut short
+)
+MAX_SST_ELEMENTS = 3_000_000  # shared strings (one `si` plus its runs, per string)
+MAX_SMALL_ELEMENTS = 200_000  # workbook, styles and relations
+# The only elements a parent keeps: everything else is seen as an event, used and
+# dropped, so what a part holds in memory does not grow with the size of the part.
+CELL_PARTS = frozenset({"v", "f", "is", "t", "r"})
 PREAMBLE_MAX = 20  # title lines kept above a table
 MAX_COL_INDEX = 20_000  # wider than any real sheet; also guards a bad `r="ZZZZZ1"`
 
@@ -70,6 +78,10 @@ class _Reader:
 
 def _no_entities(*_args: Any) -> None:
     raise XlsxError("This file declares XML entities or a DOCTYPE: refused.")
+
+
+class _TooMany(XlsxError):
+    """A part holds more elements than we read (a sheet is then simply cut short)."""
 
 
 class _El:
@@ -106,21 +118,29 @@ def _qname(name: str) -> str:
     return f"{{{uri}}}{local}" if uri else local
 
 
-def _stream(reader: _Reader):
+def _stream(reader: _Reader, attach: Optional[frozenset[str]] = None, limit: int = 0):
     """``("start" | "end", element)`` events of an XML part, read block by block.
 
     The parser is expat itself, with a handler that refuses any DOCTYPE or entity
-    declaration wherever it is in the part.
+    declaration wherever it is in the part. An element is attached to its parent
+    only if its local name is in ``attach`` (``None``: all of them), and the part is
+    refused (``_TooMany``) past ``limit`` elements: a few bytes of empty tags can
+    stand for millions of elements.
     """
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartDoctypeDeclHandler = _no_entities
     parser.EntityDeclHandler = _no_entities
     stack: list[_El] = []
     out: list[tuple[str, _El]] = []
+    count = 0
 
     def start(name: str, attrs: dict[str, str]) -> None:
+        nonlocal count
+        count += 1
+        if limit and count > limit:
+            raise _TooMany("This part of the file has too many elements.")
         el = _El(_qname(name), {_qname(k): v for k, v in attrs.items()})
-        if stack:
+        if stack and (attach is None or name.rpartition(" ")[2] in attach):
             stack[-1].children.append(el)
         stack.append(el)
         out.append(("start", el))
@@ -142,19 +162,29 @@ def _stream(reader: _Reader):
             parser.Parse(chunk, not chunk)
         except expat.ExpatError:
             raise XlsxError("A part of this file is not valid XML.") from None
+        except _TooMany:
+            # What was read before the limit is still good: hand it over first.
+            yield from out
+            raise
         yield from out
         out.clear()
         if not chunk:
             return
 
 
-def _events(zf: zipfile.ZipFile, budget: _Budget, name: str):
+def _events(
+    zf: zipfile.ZipFile,
+    budget: _Budget,
+    name: str,
+    attach: Optional[frozenset[str]] = None,
+    limit: int = MAX_SMALL_ELEMENTS,
+):
     """The events of one member, or None if it is missing."""
     try:
         handle = zf.open(name)
     except KeyError:
         return None
-    return _stream(_Reader(handle, budget))
+    return _stream(_Reader(handle, budget), attach, limit)
 
 
 def _parse(zf: zipfile.ZipFile, budget: _Budget, name: str) -> Optional[_El]:
@@ -167,6 +197,14 @@ def _parse(zf: zipfile.ZipFile, budget: _Budget, name: str) -> Optional[_El]:
         if event == "end":
             root = elem
     return root
+
+
+def _until_too_many(stream: Any, hit: list[bool]):
+    """The events of a sheet, ending quietly (and saying so) if it has too many."""
+    try:
+        yield from stream
+    except _TooMany:
+        hit.append(True)
 
 
 def _col_index(ref: str) -> int:
@@ -206,7 +244,7 @@ def _date_styles(zf: zipfile.ZipFile, budget: _Budget) -> set[int]:
 
 def _shared_strings(zf: zipfile.ZipFile, budget: _Budget, max_cell: int) -> list[str]:
     """The shared text, each string clipped once to ``max_cell`` characters."""
-    stream = _events(zf, budget, "xl/sharedStrings.xml")
+    stream = _events(zf, budget, "xl/sharedStrings.xml", CELL_PARTS, MAX_SST_ELEMENTS)
     if stream is None:
         return []
     out: list[str] = []
@@ -300,7 +338,7 @@ def _read_sheet(
     max_cell: int,
 ) -> dict[str, Any]:
     """One worksheet, read as a stream: only the kept rows are ever held in memory."""
-    stream = _events(zf, budget, path)
+    stream = _events(zf, budget, path, CELL_PARTS, MAX_SHEET_ELEMENTS)
     empty = {
         "preamble": [],
         "columns": [],
@@ -323,7 +361,8 @@ def _read_sheet(
     next_col = 0
     sheet_data: Optional[_El] = None
     capped = False
-    for event, elem in stream:
+    too_many: list[bool] = []
+    for event, elem in _until_too_many(stream, too_many):
         tag = elem.tag
         if event == "start":
             if tag == f"{NS}sheetData":
@@ -369,6 +408,7 @@ def _read_sheet(
             if scanned >= MAX_SCAN_ROWS:
                 capped = True
                 break
+    capped = capped or bool(too_many)
     if columns is None:
         # No row had two filled cells: the first non-empty line is the header.
         if not before:

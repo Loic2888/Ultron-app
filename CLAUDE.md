@@ -389,10 +389,13 @@ de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la pa
 importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo)
 → un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
 **sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
-Excel a gardée (sinon la formule en texte), **lue en flux** ligne par ligne (la mémoire ne dépend pas de la
-taille de la feuille : essayé avec un fichier de 300 000 lignes dans 1,2 Go de mémoire virtuelle au plus ; une
-feuille de 1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 1 million de cellules ou
-200 000 lignes et le dit), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
+Excel a gardée (sinon la formule en texte), **lue en flux** (la mémoire ne dépend pas de la taille d'une partie : un élément XML n'est gardé par son parent que
+s'il sert (`v`, `f`, `is`, `t`, `r`), le reste est vu, utilisé et jeté ; plafonds d'éléments par partie : 5 millions
+pour une feuille (elle est alors coupée et le dit), 3 millions pour les textes partagés et 200 000 pour
+workbook, styles et relations (fichier refusé) ; essayé avec 300 000 lignes, 2,5 millions de balises vides après
+la feuille, 1 million de `<si/>` ou de balises dans les styles, dans 600 Mo de mémoire virtuelle ; une feuille de
+1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 1 million de cellules ou 200 000
+lignes et le dit), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
 60 Mo, tout `DOCTYPE` ou entité XML refusé par le parseur lui-même (n'importe où dans le fichier) ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
 en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractères par cellule, 2 Mo (des lignes sont
 retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
