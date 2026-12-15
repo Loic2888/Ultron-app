@@ -282,7 +282,11 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
 
   if (type === 'system') {
     if (event.subtype === 'background_tasks_changed') {
-      return { ...m, bgTasks: Array.isArray(event.tasks) ? event.tasks.length : 0 };
+      // `ambient` tasks (watchers, transcript-less tasks) are not activity: `claude` asks hosts to leave them out.
+      const live = Array.isArray(event.tasks)
+        ? event.tasks.filter((t) => !!t && typeof t === 'object' && (t as { ambient?: unknown }).ambient !== true)
+        : [];
+      return { ...m, bgTasks: live.length };
     }
     if (event.subtype === 'init') {
       const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);

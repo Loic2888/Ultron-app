@@ -355,6 +355,16 @@ describe('work that goes on after the turn ended', () => {
     const m = run([tasks(2), done, tasks(0)]);
     expect(isWorking(m)).toBe(false);
   });
+  it('does not count ambient tasks (watchers) as activity', () => {
+    const ambient = ev({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'w', ambient: true }] });
+    expect(isWorking(run([ambient, done]))).toBe(false);
+    const mixed = ev({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [{ task_id: 'w', ambient: true }, { task_id: 'a' }, null, 'x'],
+    });
+    expect(run([mixed, done]).bgTasks).toBe(1);
+  });
   it('is not working when nothing runs', () => {
     expect(isWorking(emptyChat())).toBe(false);
   });
