@@ -1,0 +1,377 @@
+"""Artifacts: the local store, the MCP tools of a window and the app routes."""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import subprocess
+import sys
+
+import pytest
+
+from openjarvis.server import artifacts, artifacts_mcp, claude_routes
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "oj"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+# ---- the store ---------------------------------------------------------------
+
+
+def test_create_keeps_the_page_and_its_meta_on_disk():
+    made = artifacts.create(
+        "Recette CRM", "html", "<h1>ok</h1>", repo="/home/u/r", window="w1"
+    )
+    assert made["id"].startswith("a-") and made["version"] == 1
+    assert made["repo"] == "/home/u/r" and made["window"] == "w1"
+    folder = artifacts.root() / made["id"]
+    assert (folder / "v1.html").read_text() == "<h1>ok</h1>"
+    assert json.loads((folder / "meta.json").read_text())["title"] == "Recette CRM"
+
+
+def test_update_keeps_each_version_and_can_read_an_old_one():
+    a = artifacts.create("T", "markdown", "# one")
+    b = artifacts.update(a["id"], "# two", title="T2")
+    assert b["version"] == 2 and b["title"] == "T2" and b["versions"] == [1, 2]
+    assert artifacts.read(a["id"])["content"] == "# two"
+    old = artifacts.read(a["id"], 1)
+    assert old["content"] == "# one" and old["shown_version"] == 1
+
+
+def test_only_the_newest_versions_are_kept():
+    a = artifacts.create("T", "csv", "a,b")
+    for n in range(artifacts.MAX_VERSIONS + 5):
+        last = artifacts.update(a["id"], f"a,b\n{n},1")
+    assert len(last["versions"]) == artifacts.MAX_VERSIONS
+    assert last["versions"][-1] == last["version"]
+    assert not (artifacts.root() / a["id"] / "v1.csv").exists()
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.read(a["id"], 1)
+
+
+def test_list_is_newest_first():
+    first = artifacts.create("first", "csv", "x")
+    second = artifacts.create("second", "csv", "y")
+    artifacts.update(first["id"], "z")
+    assert [m["title"] for m in artifacts.list_all()] == ["first", "second"]
+    assert second["id"] in {m["id"] for m in artifacts.list_all()}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("", "html", "x"),  # no title
+        ("t", "exe", "x"),  # unknown type
+        ("t", "html", ""),  # empty
+        ("t", "html", "   "),
+        ("t", "html", "a\x00b"),  # NUL
+        ("t", "json", "{not json"),
+    ],
+)
+def test_bad_requests_are_refused_with_a_reason(args):
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.create(*args)
+    assert artifacts.list_all() == []
+
+
+def test_size_and_count_limits(monkeypatch):
+    with pytest.raises(artifacts.ArtifactError, match="too large"):
+        artifacts.create("t", "html", "x" * (artifacts.MAX_BYTES + 1))
+    monkeypatch.setattr(artifacts, "MAX_ARTIFACTS", 2)
+    artifacts.create("a", "csv", "1")
+    artifacts.create("b", "csv", "1")
+    with pytest.raises(artifacts.ArtifactError, match="Too many"):
+        artifacts.create("c", "csv", "1")
+
+
+@pytest.mark.parametrize(
+    "bad_id", ["", "../x", "a-../..", "a-123", "A-" + "0" * 12, "a-" + "g" * 12, "x/y"]
+)
+def test_ids_cannot_leave_the_store(bad_id):
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.read(bad_id)
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.update(bad_id, "x")
+
+
+def test_title_is_cleaned_and_clipped():
+    made = artifacts.create("a\nb\x07c" + "z" * 300, "csv", "x")
+    assert "\n" not in made["title"] and "\x07" not in made["title"]
+    assert len(made["title"]) == artifacts.MAX_TITLE
+
+
+# ---- several writers at once ------------------------------------------------------
+
+
+def _update_worker(barrier, results, artifact_id, n):
+    barrier.wait()
+    try:
+        artifacts.update(artifact_id, f"a,b\n{n},1")
+        results.put("ok")
+    except Exception as exc:  # noqa: BLE001 - the test reports whatever happened
+        results.put(repr(exc))
+
+
+def _create_worker(barrier, results, n):
+    barrier.wait()
+    try:
+        artifacts.create(f"t{n}", "csv", "a")
+        results.put("ok")
+    except artifacts.ArtifactError as exc:
+        results.put("refused" if "Too many" in str(exc) else repr(exc))
+    except Exception as exc:  # noqa: BLE001
+        results.put(repr(exc))
+
+
+def _run_together(target, count, *extra):
+    """Start `count` processes at the same instant; return what each one said."""
+    ctx = multiprocessing.get_context("fork")
+    barrier, results = ctx.Barrier(count), ctx.Queue()
+    procs = [
+        ctx.Process(target=target, args=(barrier, results, *extra, n))
+        for n in range(count)
+    ]
+    for proc in procs:
+        proc.start()
+    said = [results.get(timeout=60) for _ in procs]
+    for proc in procs:
+        proc.join(timeout=30)
+    return said
+
+
+def _update_target(barrier, results, artifact_id, n):
+    _update_worker(barrier, results, artifact_id, n)
+
+
+def test_simultaneous_updates_lose_no_version():
+    a = artifacts.create("T", "csv", "a,b")
+    workers = 4
+    assert _run_together(_update_target, workers, a["id"]) == ["ok"] * workers
+    meta = artifacts.read(a["id"])
+    assert meta["version"] == workers + 1
+    assert meta["versions"] == list(range(1, workers + 2))
+    contents = {artifacts.read(a["id"], v)["content"] for v in meta["versions"]}
+    assert len(contents) == workers + 1  # nothing overwrote anything
+
+
+def test_simultaneous_creations_respect_the_cap(monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_ARTIFACTS", 5)
+    for n in range(3):
+        artifacts.create(f"seed{n}", "csv", "a")  # 2 places left
+    said = _run_together(_create_worker, 8)
+    assert sorted(said) == ["ok", "ok"] + ["refused"] * 6
+    assert len(artifacts.list_all()) == 5
+
+
+def test_a_trailing_newline_is_not_a_valid_id():
+    made = artifacts.create("T", "csv", "x")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.read(made["id"] + "\n")
+
+
+# ---- the MCP tools -------------------------------------------------------------
+
+
+def call(name, **arguments):
+    reply = artifacts_mcp.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+    )
+    result = reply["result"]
+    text = result["content"][0]["text"]
+    return result["isError"], (json.loads(text) if not result["isError"] else text)
+
+
+def test_the_window_creates_updates_lists_and_reads(monkeypatch):
+    monkeypatch.setenv("ARTIFACTS_REPO", "/home/u/repo")
+    monkeypatch.setenv("ARTIFACTS_WINDOW", "win-9")
+    err, made = call("artifact_create", title="Plan", type="markdown", content="# a")
+    assert not err and made["repo"] == "/home/u/repo" and made["window"] == "win-9"
+    err, up = call("artifact_update", id=made["id"], content="# b")
+    assert not err and up["version"] == 2
+    err, listed = call("artifact_list")
+    assert not err and [m["id"] for m in listed] == [made["id"]]
+    err, got = call("artifact_read", id=made["id"], version=1)
+    assert not err and got["content"] == "# a"
+
+
+def test_a_refusal_comes_back_as_a_tool_error_with_its_reason():
+    err, text = call("artifact_create", title="t", type="json", content="{nope")
+    assert err and "not valid JSON" in text
+    err, text = call("artifact_read", id="a-000000000000")
+    assert err and "Unknown artifact" in text
+
+
+def test_protocol_basics():
+    init = artifacts_mcp.handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    )
+    assert init["result"]["serverInfo"]["name"] == "artifacts"
+    tools = artifacts_mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = {t["name"] for t in tools["result"]["tools"]}
+    assert names == {
+        "artifact_create",
+        "artifact_update",
+        "artifact_list",
+        "artifact_read",
+    }
+    assert artifacts_mcp.handle({"jsonrpc": "2.0", "method": "notifications/x"}) is None
+    unknown = artifacts_mcp.handle(
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "rm"}}
+    )
+    assert unknown["error"]["code"] == -32602
+
+
+def test_the_program_runs_as_a_subprocess(home):
+    msg = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "artifact_create",
+                "arguments": {"title": "sub", "type": "csv", "content": "a,b"},
+            },
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-m", "openjarvis.server.artifacts_mcp"],
+        input=msg + "\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={
+            **__import__("os").environ,
+            "OPENJARVIS_HOME": str(home / "oj"),
+            "ARTIFACTS_REPO": "/r",
+            "ARTIFACTS_WINDOW": "w",
+        },
+    )
+    reply = json.loads(out.stdout.splitlines()[0])
+    assert reply["result"]["isError"] is False
+    assert [m["title"] for m in artifacts.list_all()] == ["sub"]
+
+
+# ---- a window gets the tools ----------------------------------------------------
+
+
+def test_every_code_window_carries_the_artifact_server(home):
+    session = claude_routes.Session(
+        sid="s",
+        cwd=str(home),
+        permission_mode="default",
+        model=None,
+        resume=None,
+        kind="code",
+        api_base="http://127.0.0.1:1",
+    )
+    try:
+        cmd = session.command("claude")
+        cfg = json.loads(open(cmd[cmd.index("--mcp-config") + 1]).read())
+        entry = cfg["mcpServers"]["artifacts"]
+        assert entry["args"] == ["-m", "openjarvis.server.artifacts_mcp"]
+        assert entry["env"]["ARTIFACTS_REPO"] == str(home)
+        assert entry["env"]["ARTIFACTS_WINDOW"] == "s"
+        assert entry["env"]["OPENJARVIS_HOME"] == str(home / "oj")
+    finally:
+        session.forget_config()
+
+
+def test_the_jarvis_chat_does_not_get_the_artifact_tools(home):
+    session = claude_routes.Session(
+        sid="j",
+        cwd=str(home),
+        permission_mode="auto",
+        model=None,
+        resume=None,
+        kind="jarvis",
+        api_base="http://127.0.0.1:1",
+    )
+    try:
+        cmd = session.command("claude")
+        cfg = json.loads(open(cmd[cmd.index("--mcp-config") + 1]).read())
+        assert "artifacts" not in cfg["mcpServers"]
+    finally:
+        session.forget_config()
+
+
+# ---- the routes ------------------------------------------------------------------
+
+
+def _client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from openjarvis.server import artifacts_routes
+    from openjarvis.server import terminal_routes as tr
+    from openjarvis.server import workspace_routes as wr
+
+    app = FastAPI()
+    app.include_router(artifacts_routes.create_artifacts_router())
+    app.state.allowed_origins = ["http://localhost:5173"]
+    app.state.bind_host = "127.0.0.1"
+    client = TestClient(app, base_url="http://localhost:8010")
+    headers = {
+        "origin": "http://localhost:5173",
+        "host": "localhost:8010",
+        wr.TOKEN_HEADER: tr.get_terminal_token(app),
+    }
+    return client, headers
+
+
+def test_routes_create_list_read_update():
+    c, h = _client()
+    made = c.post(
+        "/v1/artifacts",
+        json={"title": "Page", "type": "html", "content": "<p>x</p>", "repo": "/r"},
+        headers=h,
+    ).json()
+    assert made["version"] == 1
+    assert [m["id"] for m in c.get("/v1/artifacts", headers=h).json()["artifacts"]] == [
+        made["id"]
+    ]
+    got = c.get(f"/v1/artifacts/{made['id']}", headers=h).json()
+    assert got["content"] == "<p>x</p>"
+    up = c.put(f"/v1/artifacts/{made['id']}", json={"content": "<p>y</p>"}, headers=h)
+    assert up.json()["version"] == 2
+    old = c.get(f"/v1/artifacts/{made['id']}?version=1", headers=h).json()
+    assert old["content"] == "<p>x</p>"
+
+
+def test_routes_report_refusals_and_missing_things():
+    c, h = _client()
+    bad = c.post(
+        "/v1/artifacts", json={"title": "t", "type": "exe", "content": "x"}, headers=h
+    )
+    assert bad.status_code == 400
+    assert c.get("/v1/artifacts/a-000000000000", headers=h).status_code == 404
+    assert c.get("/v1/artifacts/..%2F..%2Fetc", headers=h).status_code in (404, 400)
+
+
+def test_routes_need_the_gates():
+    c, _ = _client()
+    assert c.get("/v1/artifacts").status_code == 403
+    assert (
+        c.post(
+            "/v1/artifacts", json={"title": "t", "type": "csv", "content": "x"}
+        ).status_code
+        == 403
+    )
+
+
+def test_only_the_four_tools_skip_the_approval_card():
+    allowed = {artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS}
+    assert allowed == {
+        "mcp__artifacts__artifact_create",
+        "mcp__artifacts__artifact_update",
+        "mcp__artifacts__artifact_list",
+        "mcp__artifacts__artifact_read",
+    }

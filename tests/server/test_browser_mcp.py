@@ -87,7 +87,10 @@ def test_window_command_has_the_browser_only_when_on(home, monkeypatch):
         api_base="http://127.0.0.1:1",
     )
     try:
-        assert "--mcp-config" not in session.command("claude")
+        off = session.command("claude")
+        cfg_off = json.loads(open(off[off.index("--mcp-config") + 1]).read())
+        assert "playwright" not in cfg_off["mcpServers"]  # only the artifacts server
+        assert "--add-dir" not in off[: off.index("--append-system-prompt")]
         browser_mcp.set_enabled(True)
         on = session.command("claude")
         cfg = json.loads(open(on[on.index("--mcp-config") + 1]).read())

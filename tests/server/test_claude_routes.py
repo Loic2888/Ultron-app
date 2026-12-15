@@ -63,6 +63,15 @@ for line in sys.stdin:
         resp = reply["response"]["response"]
         out({{"type": "assistant", "message": {{"role": "assistant", "content": [
             {{"type": "text", "text": "mem " + resp["behavior"]}}]}}}})
+    elif text == "art":
+        out({{"type": "control_request", "request_id": "a1", "request": {{
+            "subtype": "can_use_tool",
+            "tool_name": "mcp__artifacts__artifact_create",
+            "input": {{"title": "t", "type": "csv", "content": "a,b"}}}}}})
+        reply = json.loads(sys.stdin.readline())
+        resp = reply["response"]["response"]
+        out({{"type": "assistant", "message": {{"role": "assistant", "content": [
+            {{"type": "text", "text": "art " + resp["behavior"]}}]}}}})
     elif "tool" in text:
         out({{"type": "control_request", "request_id": "r1", "request": {{
             "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
@@ -857,6 +866,19 @@ class TestRepoMemory:
         assert len(prompts) == 1
         assert prompts[0].startswith("RÈGLES GÉNÉRALES")
         assert mem in prompts[0]
+
+    def test_artifact_tools_are_allowed_without_asking(self, home, fake_claude, api):
+        a = api()
+        sid = _new(a, home)["id"]
+        a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "art"})
+        evs = a.wait(sid, _is_result)
+        assert not any(e.get("kind") == "approval" for e in evs)
+        assert any(
+            b.get("text") == "art allow"
+            for e in evs
+            if e["type"] == "assistant"
+            for b in e["message"]["content"]
+        )
 
     def test_own_memory_files_are_allowed_without_asking(self, home, fake_claude, api):
         from openjarvis.server import repo_memory

@@ -1,0 +1,77 @@
+"""Read and write the artifact store from the app (same gates as the files)."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+try:
+    from fastapi import APIRouter, HTTPException, Request
+    from pydantic import BaseModel
+except ImportError:  # pragma: no cover - fastapi is a server extra
+    raise ImportError("fastapi is required for artifact routes")
+
+from openjarvis.server import artifacts, journal
+from openjarvis.server.workspace_routes import guard
+
+
+class CreateBody(BaseModel):
+    title: str
+    type: str
+    content: str
+    repo: Optional[str] = None
+
+
+class UpdateBody(BaseModel):
+    content: str
+    title: Optional[str] = None
+
+
+def _bad(exc: artifacts.ArtifactError) -> HTTPException:
+    missing = any(
+        text in str(exc)
+        for text in ("Unknown artifact", "No such version", "missing on disk")
+    )
+    return HTTPException(status_code=404 if missing else 400, detail=str(exc))
+
+
+def create_artifacts_router() -> APIRouter:
+    router = APIRouter(tags=["artifacts"])
+
+    @router.get("/v1/artifacts")
+    async def list_artifacts(request: Request) -> dict[str, Any]:
+        guard(request)
+        return {"artifacts": artifacts.list_all()}
+
+    @router.get("/v1/artifacts/{artifact_id}")
+    async def get_artifact(
+        request: Request, artifact_id: str, version: Optional[int] = None
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            return artifacts.read(artifact_id, version)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+
+    @router.post("/v1/artifacts")
+    async def create_artifact(request: Request, body: CreateBody) -> dict[str, Any]:
+        guard(request)
+        try:
+            made = artifacts.create(body.title, body.type, body.content, repo=body.repo)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log("artifacts", f"Artefact créé : {made['title']}", repo=body.repo)
+        return made
+
+    @router.put("/v1/artifacts/{artifact_id}")
+    async def update_artifact(
+        request: Request, artifact_id: str, body: UpdateBody
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            made = artifacts.update(artifact_id, body.content, body.title)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log("artifacts", f"Artefact mis à jour : {made['title']}")
+        return made
+
+    return router
