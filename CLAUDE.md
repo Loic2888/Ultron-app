@@ -385,7 +385,17 @@ autre site que si la page de l'app n'a pas de politique de sécurité : `middlew
 `vite.config.ts` envoie la même (`frame-src`) ; (2) **WebRTC** n'est pas couvert par la politique de
 Chromium : une page HTML avec scripts peut joindre un hôte de son choix (adresse, port) ; seul le retrait
 de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la page navigue déjà librement) ;
-(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). Pas encore fait : export et partage (#83), import Excel (#84).
+(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). **Tableurs** (#84, `server/xlsx.py`, outil `artifact_import`, type `sheets`) : une fenêtre
+importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo)
+→ un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
+**sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
+Excel a gardée (sinon la formule en texte), fichier refusé s'il se décompresse à plus de 60 Mo ou déclare des
+entités XML ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
+en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractères par cellule, 2 Mo (des lignes sont
+retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
+fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, français et anglais) ; mêmes tableaux
+pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3 feuilles, 39 tests) dans Chromium.
+Pas encore fait : export et partage (#83).
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable

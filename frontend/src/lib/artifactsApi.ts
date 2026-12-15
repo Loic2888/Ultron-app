@@ -1,7 +1,7 @@
 /** Read the artifacts kept by the server (see server/artifacts_routes.py). */
 import { WorkspaceError, authedFetch, describeStatus } from './workspaceApi';
 
-export type ArtifactType = 'html' | 'markdown' | 'csv' | 'json';
+export type ArtifactType = 'html' | 'markdown' | 'csv' | 'json' | 'sheets';
 
 export interface ArtifactSummary {
   id: string;

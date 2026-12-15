@@ -26,7 +26,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
     "artifact_create": (
         "Create an artifact: a page or a table the owner can open in the app. "
         "type is html (one self-contained page: inline CSS and JS, no external "
-        "files), markdown, csv or json. Kept on this machine only.",
+        'files), markdown, csv, json or sheets ({"sheets": [{"name", "columns", '
+        '"rows"}]}, all cells text). Kept on this machine only.',
         {
             "type": "object",
             "properties": {
@@ -35,6 +36,22 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
                 "content": {"type": "string"},
             },
             "required": ["title", "type", "content"],
+        },
+    ),
+    "artifact_import": (
+        "Make an artifact of a spreadsheet: an .xlsx or .csv file INSIDE the repo of "
+        "this window (path relative to the repo). Each sheet becomes a table the owner "
+        "can sort and filter. Read only: no macro runs.",
+        {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "path": {
+                    "type": "string",
+                    "description": "Path of the file, in the repo.",
+                },
+            },
+            "required": ["title", "path"],
         },
     ),
     "artifact_update": (
@@ -84,6 +101,17 @@ def run_tool(name: str, args: dict[str, Any]) -> Any:
         )
         journal.log(
             "artifacts", f"Artefact créé : {made['title']}", repo=made.get("repo")
+        )
+        return made
+    if name == "artifact_import":
+        made = artifacts.import_file(
+            args.get("title", ""),
+            str(args.get("path", "")),
+            repo=os.environ.get("ARTIFACTS_REPO"),
+            window=os.environ.get("ARTIFACTS_WINDOW"),
+        )
+        journal.log(
+            "artifacts", f"Artefact importé : {made['title']}", repo=made.get("repo")
         )
         return made
     if name == "artifact_update":

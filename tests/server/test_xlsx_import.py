@@ -1,0 +1,267 @@
+# ruff: noqa: E501  (XML fixtures are long literal text)
+"""Spreadsheets as artifacts: the stdlib reader/writer and the import tool."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from openjarvis.server import artifacts, artifacts_mcp, xlsx
+
+CAPS = dict(max_sheets=20, max_rows=5000, max_cols=100, max_cell=2000)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "oj"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture()
+def repo(home):
+    folder = home / "repo"
+    folder.mkdir()
+    return folder
+
+
+def book(rows_by_sheet: dict[str, list[list[str]]]) -> bytes:
+    return xlsx.write_workbook(
+        [{"name": n, "columns": r[0], "rows": r[1:]} for n, r in rows_by_sheet.items()]
+    )
+
+
+# ---- reading and writing ---------------------------------------------------------
+
+
+def test_what_we_write_we_read_back():
+    data = book(
+        {
+            "Recette": [
+                ["N°", "Test", "Résultat"],
+                ["1", "Connexion é€", "Réussi"],
+                ["2", "x", "Échec"],
+            ],
+            "Synthèse": [["Résultat", "Nombre"], ["Réussi", "1"]],
+        }
+    )
+    sheets = xlsx.read_workbook(data, **CAPS)
+    assert [s["name"] for s in sheets] == ["Recette", "Synthèse"]
+    assert sheets[0]["columns"] == ["N°", "Test", "Résultat"]
+    assert sheets[0]["rows"] == [["1", "Connexion é€", "Réussi"], ["2", "x", "Échec"]]
+    assert sheets[1]["rows"] == [["Réussi", "1"]]
+
+
+def test_the_title_rows_above_the_table_become_a_preamble():
+    data = xlsx.write_workbook(
+        [
+            {
+                "name": "S",
+                "columns": ["Recette des modules"],
+                "rows": [["PR #480"], ["N°", "Test"], ["1", "a"]],
+            }
+        ]
+    )
+    (sheet,) = xlsx.read_workbook(data, **CAPS)
+    assert sheet["preamble"] == ["Recette des modules", "PR #480"]
+    assert sheet["columns"] == ["N°", "Test"] and sheet["rows"] == [["1", "a"]]
+
+
+def test_caps_cut_rows_columns_and_cells_and_say_so():
+    wide = [["c%d" % i for i in range(10)]] + [["x" * 50] * 10 for _ in range(30)]
+    (sheet,) = xlsx.read_workbook(
+        book({"S": wide}), max_sheets=5, max_rows=10, max_cols=4, max_cell=8
+    )
+    assert len(sheet["columns"]) == 4 and len(sheet["rows"]) == 10
+    assert sheet["total_rows"] == 30 and sheet["truncated"] is True
+    assert all(len(c) <= 8 for r in sheet["rows"] for c in r)
+
+
+def test_too_many_sheets_is_refused():
+    many = {f"s{i}": [["a", "b"], ["1", "2"]] for i in range(6)}
+    with pytest.raises(xlsx.XlsxError, match="Too many sheets"):
+        xlsx.read_workbook(
+            book(many), max_sheets=5, max_rows=10, max_cols=10, max_cell=10
+        )
+
+
+def _rewrite(data: bytes, part: str, new: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+        for item in src.infolist():
+            dst.writestr(item, new if item.filename == part else src.read(item))
+    return out.getvalue()
+
+
+def test_dates_numbers_booleans_and_formulas_are_read_as_values():
+    base = book({"S": [["a", "b"], ["x", "y"]]})
+    sheet_xml = (
+        b'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        b'<row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c><c r="B1" t="inlineStr"><is><t>n</t></is></c>'
+        b'<c r="C1" t="inlineStr"><is><t>b</t></is></c><c r="D1" t="inlineStr"><is><t>f</t></is></c></row>'
+        b'<row r="2"><c r="A2" s="1"><v>46371</v></c><c r="B2"><v>3.0</v></c><c r="C2" t="b"><v>1</v></c>'
+        b'<c r="D2"><f>SUM(B2:B3)</f></c></row></sheetData></worksheet>'
+    )
+    styles = (
+        b'<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'
+    )
+    data = _rewrite(
+        _rewrite(base, "xl/worksheets/sheet1.xml", sheet_xml), "xl/styles.xml", styles
+    )
+    (sheet,) = xlsx.read_workbook(data, **CAPS)
+    assert sheet["rows"] == [["2026-12-15", "3", "TRUE", "=SUM(B2:B3)"]]
+
+
+def test_a_file_with_xml_entities_is_refused():
+    evil = (
+        b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>'
+    )
+    data = _rewrite(
+        book({"S": [["a", "b"], ["1", "2"]]}), "xl/worksheets/sheet1.xml", evil
+    )
+    with pytest.raises(xlsx.XlsxError, match="entities"):
+        xlsx.read_workbook(data, **CAPS)
+
+
+def test_not_a_spreadsheet_and_zip_bombs_are_refused(monkeypatch):
+    with pytest.raises(xlsx.XlsxError, match="not an .xlsx"):
+        xlsx.read_workbook(b"hello", **CAPS)
+    monkeypatch.setattr(xlsx, "MAX_UNZIPPED", 100)
+    with pytest.raises(xlsx.XlsxError, match="too much data"):
+        xlsx.read_workbook(book({"S": [["a", "b"], ["1", "2"]]}), **CAPS)
+
+
+# ---- the import ------------------------------------------------------------------
+
+
+def test_a_workbook_of_the_repo_becomes_an_artifact(repo):
+    (repo / "docs").mkdir()
+    (repo / "docs" / "r.xlsx").write_bytes(
+        book({"A": [["x", "y"], ["1", "2"]], "B": [["z", "w"], ["3", "4"]]})
+    )
+    made = artifacts.import_file("Recette", "docs/r.xlsx", repo=str(repo))
+    assert made["type"] == "sheets" and made["sheets"] == ["A", "B"]
+    assert made["truncated"] is False
+    data = json.loads(artifacts.read(made["id"])["content"])
+    assert [s["name"] for s in data["sheets"]] == ["A", "B"]
+    assert data["sheets"][1]["rows"] == [["3", "4"]]
+
+
+def test_a_csv_becomes_one_table_whatever_its_separator_and_encoding(repo):
+    (repo / "t.csv").write_bytes(
+        "Cas;Statut\nÉtape 1;OK\nÉtape 2;KO\n".encode("latin-1")
+    )
+    made = artifacts.import_file("T", "t.csv", repo=str(repo))
+    (sheet,) = json.loads(artifacts.read(made["id"])["content"])["sheets"]
+    assert sheet["columns"] == ["Cas", "Statut"]
+    assert sheet["rows"] == [["Étape 1", "OK"], ["Étape 2", "KO"]]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../outside.xlsx", "/etc/passwd.xlsx", "missing.xlsx", "notes.txt", "", "docs"],
+)
+def test_files_outside_the_repo_or_of_another_kind_are_refused(repo, home, path):
+    (home / "outside.xlsx").write_bytes(book({"S": [["a", "b"], ["1", "2"]]}))
+    (repo / "notes.txt").write_text("x")
+    (repo / "docs").mkdir()
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.import_file("T", path, repo=str(repo))
+    assert artifacts.list_all() == []
+
+
+def test_a_link_to_a_file_outside_the_repo_is_refused(repo, home):
+    (home / "secret.xlsx").write_bytes(book({"S": [["a", "b"], ["1", "2"]]}))
+    (repo / "link.xlsx").symlink_to(home / "secret.xlsx")
+    with pytest.raises(artifacts.ArtifactError, match="inside the repo"):
+        artifacts.import_file("T", "link.xlsx", repo=str(repo))
+
+
+def test_no_repo_no_import(home):
+    with pytest.raises(artifacts.ArtifactError, match="repo"):
+        artifacts.import_file("T", "a.xlsx", repo=None)
+
+
+def test_a_big_sheet_is_cut_to_fit_and_the_result_says_so(repo, monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_BYTES", 20_000)
+    rows = [["col", "other"]] + [[f"value {i}" * 5, "y" * 40] for i in range(1000)]
+    (repo / "big.xlsx").write_bytes(book({"S": rows}))
+    made = artifacts.import_file("Big", "big.xlsx", repo=str(repo))
+    assert made["truncated"] is True and "left out" in made["note"]
+    (sheet,) = json.loads(artifacts.read(made["id"])["content"])["sheets"]
+    assert 0 < len(sheet["rows"]) < 1000 and sheet["truncated"] is True
+
+
+def test_the_sheets_type_is_checked(repo):
+    good = json.dumps({"sheets": [{"name": "s", "columns": ["a"], "rows": [["1"]]}]})
+    assert artifacts.create("t", "sheets", good)["type"] == "sheets"
+    for bad in (
+        "[]",
+        json.dumps({"sheets": []}),
+        json.dumps({"sheets": [{"name": "s", "columns": ["a"], "rows": [[1]]}]}),
+        json.dumps({"sheets": [{"name": 3, "columns": [], "rows": []}]}),
+        json.dumps({"sheets": [{"name": "s", "columns": "a", "rows": []}]}),
+    ):
+        with pytest.raises(artifacts.ArtifactError):
+            artifacts.create("t", "sheets", bad)
+
+
+def test_the_window_imports_through_the_tool(repo, monkeypatch):
+    (repo / "r.xlsx").write_bytes(book({"S": [["a", "b"], ["1", "2"]]}))
+    monkeypatch.setenv("ARTIFACTS_REPO", str(repo))
+    monkeypatch.setenv("ARTIFACTS_WINDOW", "w")
+    reply = artifacts_mcp.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "artifact_import",
+                "arguments": {"title": "R", "path": "r.xlsx"},
+            },
+        }
+    )
+    assert reply["result"]["isError"] is False
+    made = json.loads(reply["result"]["content"][0]["text"])
+    assert made["type"] == "sheets" and made["window"] == "w"
+    assert "artifact_import" in {t["name"] for t in artifacts_mcp.tool_list()}
+
+
+REAL = Path(
+    "/home/alkemia/Projects/ERP_Konsole/scripts/recette-staging/recette-crm-resultats.xlsx"
+)
+
+
+@pytest.mark.skipif(
+    not REAL.exists(), reason="the real recette file is not on this machine"
+)
+def test_the_real_recette_file_becomes_one_table_per_sheet(home):
+    repo = REAL.parents[2]
+    made = artifacts.import_file(
+        "Recette CRM", str(REAL.relative_to(repo)), repo=str(repo)
+    )
+    assert made["sheets"] == ["Recette", "Synthèse", "Points d'attention"]
+    data = json.loads(artifacts.read(made["id"])["content"])
+    recette = data["sheets"][0]
+    assert recette["columns"][:6] == [
+        "N°",
+        "PR / ticket",
+        "Module",
+        "Test",
+        "Rôle",
+        "Résultat",
+    ]
+    assert len(recette["rows"]) > 30
+    assert {r[5] for r in recette["rows"]} <= {
+        "Réussi",
+        "Échec",
+        "À confirmer",
+        "À faire à la main",
+        "Non testable sur staging",
+    }
