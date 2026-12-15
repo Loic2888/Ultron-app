@@ -102,7 +102,10 @@ export function jsonTable(value: unknown): Table | null {
 export const csvTable = (text: string): Table | null => {
   const rows = parseCsv(text).filter((r) => r.some((c) => c.trim() !== ''));
   if (rows.length === 0) return null;
-  return { columns: rows[0], rows: rows.slice(1) };
+  // A line longer than the header keeps its extra cells, under blank headers.
+  const width = Math.max(...rows.map((r) => r.length));
+  const columns = [...rows[0], ...Array.from({ length: width - rows[0].length }, () => '')];
+  return { columns, rows: rows.slice(1) };
 };
 
 export const MAX_TABLE_ROWS = 1000;

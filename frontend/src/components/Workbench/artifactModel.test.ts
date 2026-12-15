@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import viteConfig from '../../../vite.config.ts?raw';
+
 import {
   ARTIFACT_CSP,
   buildSrcdoc,
@@ -59,6 +61,9 @@ describe('tables', () => {
     expect(csvTable('﻿a,b\n\n1,2\n')).toEqual({ columns: ['a', 'b'], rows: [['1', '2']] });
     expect(csvTable('')).toBeNull();
   });
+  it('keeps the cells of a line that is longer than the header', () => {
+    expect(csvTable('a,b\n1,2,3,4')).toEqual({ columns: ['a', 'b', '', ''], rows: [['1', '2', '3', '4']] });
+  });
   it('makes a table of a JSON array of objects, with the union of the keys', () => {
     expect(jsonTable([{ a: 1 }, { a: 2, b: 'x' }, { b: null }])).toEqual({
       columns: ['a', 'b'],
@@ -88,5 +93,12 @@ describe('labels', () => {
     expect(sizeLabel(500)).toBe('500 B');
     expect(sizeLabel(2048)).toBe('2.0 KB');
     expect(sizeLabel(3_000_000)).toBe('2.9 MB');
+  });
+});
+
+describe('the page that shows artifacts', () => {
+  it('has a policy that stops a frame from sending itself to another site, in dev too', () => {
+    expect(viteConfig).toContain("frame-src 'self'");
+    expect(viteConfig).toContain("img-src 'self' data: blob:");
   });
 });

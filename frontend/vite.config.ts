@@ -72,6 +72,14 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The same policy the server puts on the built app (server/middleware.py). Vite sends
+    // none by default, and without one the sandboxed frame of an HTML artifact could
+    // send itself to another site (<meta refresh>, location=…), and an image written
+    // in a markdown artifact would be fetched from outside.
+    headers: {
+      'Content-Security-Policy':
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self'",
+    },
     proxy: {
       // ws: true is required for the /v1/agents/events WebSocket. Without it
       // Vite proxies the HTTP request but not the upgrade, so the socket never

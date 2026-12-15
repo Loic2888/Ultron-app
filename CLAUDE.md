@@ -380,7 +380,12 @@ quand une fenêtre met à jour (4 s). `html` dans un **iframe `sandbox="allow-sc
 `allow-same-origin`** avec `srcDoc` commençant par notre doctype et une politique `default-src 'none'`
 (scripts et styles en ligne, images et polices `data:` seulement) : ni jeton, ni stockage, ni API, ni
 réseau (vérifié dans Chromium avec une page piégée) ; `markdown` rendu par l'app, `csv` et `json` (tableau
-d'objets) en tableau (1000 lignes affichées). Pas encore fait : export et partage (#83), import Excel (#84).
+d'objets) en tableau (1000 lignes affichées). **Limites connues** : (1) le cadre ne peut s'envoyer vers un
+autre site que si la page de l'app n'a pas de politique de sécurité : `middleware.py` en a une, et
+`vite.config.ts` envoie la même (`frame-src`) ; (2) **WebRTC** n'est pas couvert par la politique de
+Chromium : une page HTML avec scripts peut joindre un hôte de son choix (adresse, port) ; seul le retrait
+de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la page navigue déjà librement) ;
+(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). Pas encore fait : export et partage (#83), import Excel (#84).
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable

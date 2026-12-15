@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { getArtifact, listArtifacts, type ArtifactFull } from '../../lib/artifactsApi';
@@ -49,6 +49,30 @@ function TableView({ table }: { table: Table }) {
   );
 }
 
+/**
+ * Raw HTML in a markdown artifact is already shown as text. Two more things stay
+ * on this side of the page: an image is shown only when its data is inside the
+ * text (`data:image/…`), so opening an artifact never fetches anything from
+ * another site; a link opens in a new tab and does not send the app away.
+ */
+/** `react-markdown` drops `data:` addresses; an image whose data is in the text is the one kind we keep. */
+const keepDataImages = (url: string): string =>
+  /^data:image\/(png|jpe?g|gif|webp);/i.test(url) ? url : defaultUrlTransform(url);
+
+const MARKDOWN_PARTS: Components = {
+  img: ({ src, alt }) =>
+    typeof src === 'string' && /^data:image\/(png|jpe?g|gif|webp);/i.test(src) ? (
+      <img src={src} alt={alt ?? ''} className="max-w-full" />
+    ) : (
+      <span title="Images from other sites are not loaded">[{alt || 'image'}]</span>
+    ),
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
 function Body({ a }: { a: ArtifactFull }) {
   const table = useMemo<Table | null>(() => {
     if (a.type === 'csv') return csvTable(a.content);
@@ -79,7 +103,9 @@ function Body({ a }: { a: ArtifactFull }) {
   if (a.type === 'markdown') {
     return (
       <div className="prose prose-invert h-full max-w-none overflow-auto p-4 text-sm">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_PARTS} urlTransform={keepDataImages}>
+          {a.content}
+        </ReactMarkdown>
       </div>
     );
   }
