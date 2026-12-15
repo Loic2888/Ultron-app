@@ -10,6 +10,7 @@ const ICONS: Record<ArtifactType, typeof FileText> = {
   markdown: FileText,
   csv: FileSpreadsheet,
   json: FileJson,
+  sheets: FileSpreadsheet,
 };
 
 /** Every artifact made by the Claude Code windows, newest first. */

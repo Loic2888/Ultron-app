@@ -219,6 +219,7 @@ def test_protocol_basics():
     names = {t["name"] for t in tools["result"]["tools"]}
     assert names == {
         "artifact_create",
+        "artifact_import",
         "artifact_update",
         "artifact_list",
         "artifact_read",
@@ -367,10 +368,11 @@ def test_routes_need_the_gates():
     )
 
 
-def test_only_the_four_tools_skip_the_approval_card():
+def test_only_the_five_tools_skip_the_approval_card():
     allowed = {artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS}
     assert allowed == {
         "mcp__artifacts__artifact_create",
+        "mcp__artifacts__artifact_import",
         "mcp__artifacts__artifact_update",
         "mcp__artifacts__artifact_list",
         "mcp__artifacts__artifact_read",

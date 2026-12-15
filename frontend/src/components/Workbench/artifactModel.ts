@@ -128,3 +128,166 @@ export function whenLabel(seconds: number, now: Date = new Date()): string {
 
 export const sizeLabel = (bytes: number): string =>
   bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
+
+// ---- sheets (a spreadsheet as tables) ------------------------------------------------
+
+export interface Sheet extends Table {
+  name: string;
+  /** Title lines that were above the table in the file. */
+  preamble: string[];
+  total_rows?: number;
+  truncated?: boolean;
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+/** A cell is text; a number or a boolean that slipped in is shown as it reads. */
+const cell = (v: unknown): string =>
+  isText(v) ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+
+/** The sheets of a `sheets` artifact; anything that does not have the shape gives an empty list. */
+export function parseSheets(content: string): Sheet[] {
+  try {
+    const data: unknown = JSON.parse(content);
+    const list = typeof data === 'object' && data !== null ? (data as { sheets?: unknown }).sheets : null;
+    if (!Array.isArray(list)) return [];
+    const out: Sheet[] = [];
+    for (const raw of list) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const s = raw as Record<string, unknown>;
+      if (!isText(s.name) || !Array.isArray(s.columns) || !Array.isArray(s.rows)) continue;
+      out.push({
+        name: s.name,
+        preamble: Array.isArray(s.preamble) ? s.preamble.filter(isText) : [],
+        columns: s.columns.map(cell),
+        rows: s.rows.filter(Array.isArray).map((r) => (r as unknown[]).map(cell)),
+        total_rows: typeof s.total_rows === 'number' ? s.total_rows : undefined,
+        truncated: s.truncated === true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export type Status = 'pass' | 'fail' | 'todo';
+
+const PASS = /^(ok|pass|passed|success|succes|succès|réussi|reussi|réussie|vrai|true|oui|yes|validé|valide|done|terminé)(?![\p{L}\p{N}])/iu;
+const FAIL = /^(ko|fail|failed|failure|échec|echec|erreur|error|faux|false|refusé|bloquant)(?![\p{L}\p{N}])/iu;
+const TODO =
+  /^(à confirmer|a confirmer|à faire|a faire|todo|to do|pending|en attente|en cours|bloqué|bloque|blocked|n\/a|na|partiel|partial|non testable|non applicable|not applicable|à vérifier|a verifier|inconnu|unknown)(?![\p{L}\p{N}])/iu;
+// "non" and "no" alone are a failure; "No comment" or "Non applicable" are not.
+const FAIL_WORD = /^(non|no)$/iu;
+const PASS_MARK = /^[✔✓✅☑]/u;
+const FAIL_MARK = /^[✖✗✘❌❎]/u;
+
+/** What a cell says about a test result, or null when it is not a status word. */
+export function statusOf(cell: string): Status | null {
+  const text = cell.trim();
+  if (!text || text.length > 40) return null;
+  // "non testable" starts with "non": the longer phrases are checked first.
+  if (TODO.test(text)) return 'todo';
+  if (PASS.test(text) || PASS_MARK.test(text)) return 'pass';
+  if (FAIL.test(text) || FAIL_WORD.test(text) || FAIL_MARK.test(text)) return 'fail';
+  return null;
+}
+
+/** Columns made of statuses (at least 3 filled cells and 70% of them are status words). */
+export function statusColumns(table: Table): Set<number> {
+  const out = new Set<number>();
+  table.columns.forEach((_, c) => {
+    const filled = table.rows.map((r) => (r[c] ?? '').trim()).filter(Boolean);
+    if (filled.length < 3) return;
+    const hits = filled.filter((cell) => statusOf(cell) !== null).length;
+    if (hits / filled.length >= 0.7) out.add(c);
+  });
+  return out;
+}
+
+export type SortDir = 'asc' | 'desc';
+
+const asNumber = (s: string): number | null => {
+  const t = s.trim().replace(/\s/g, '').replace(',', '.');
+  return t !== '' && /^-?\d+(\.\d+)?%?$/.test(t) ? Number(t.replace('%', '')) : null;
+};
+
+/** Rows sorted on a column: numbers as numbers, empty cells last, same order for equal cells. */
+export function sortRows(rows: string[][], col: number, dir: SortDir): string[][] {
+  const sign = dir === 'asc' ? 1 : -1;
+  return rows
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => {
+      const x = a.row[col] ?? '';
+      const y = b.row[col] ?? '';
+      if (x.trim() === '' && y.trim() === '') return a.i - b.i;
+      if (x.trim() === '') return 1;
+      if (y.trim() === '') return -1;
+      const nx = asNumber(x);
+      const ny = asNumber(y);
+      const cmp = nx !== null && ny !== null ? nx - ny : x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+      return cmp !== 0 ? sign * cmp : a.i - b.i;
+    })
+    .map((x) => x.row);
+}
+
+/** Rows that contain every word of the query (any column, any case, accents ignored). */
+export function filterRows(rows: string[][], query: string): string[][] {
+  const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return rows;
+  return rows.filter((r) => {
+    const line = fold(r.join(' \u0001 '));
+    return words.every((w) => line.includes(w));
+  });
+}
+
+// ---- export ------------------------------------------------------------------------
+
+export interface ExportChoice {
+  label: string;
+  format: 'html' | 'md' | 'csv' | 'json' | 'xlsx';
+  /** Sheet number (from 0) for a CSV of one sheet of a spreadsheet. */
+  sheet?: number;
+}
+
+/** What an artifact can be downloaded as (the server refuses anything else). */
+export function exportChoices(type: string, sheetNames: string[] = [], jsonIsTable = false): ExportChoice[] {
+  switch (type) {
+    case 'html':
+      return [{ label: 'Page (.html)', format: 'html' }];
+    case 'markdown':
+      return [{ label: 'Text (.md)', format: 'md' }];
+    case 'csv':
+      return [
+        { label: 'Table (.csv)', format: 'csv' },
+        { label: 'Excel (.xlsx)', format: 'xlsx' },
+      ];
+    case 'json':
+      return [
+        { label: 'Data (.json)', format: 'json' },
+        ...(jsonIsTable ? [{ label: 'Excel (.xlsx)', format: 'xlsx' as const }] : []),
+      ];
+    case 'sheets':
+      return [
+        { label: 'Excel, all sheets (.xlsx)', format: 'xlsx' },
+        ...sheetNames.map((name, sheet): ExportChoice => ({ label: `CSV: ${name}`, format: 'csv', sheet })),
+      ];
+    default:
+      return [];
+  }
+}
+
+/** The file name the server put in `Content-Disposition` (UTF-8 form first), or the fallback. */
+export function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      // fall through
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() : fallback;
+}

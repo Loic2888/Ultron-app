@@ -7,9 +7,16 @@ import {
   buildSrcdoc,
   artifactFromResult,
   csvTable,
+  exportChoices,
+  filenameFromDisposition,
   isArtifactTool,
   jsonTable,
+  filterRows,
   parseCsv,
+  parseSheets,
+  sortRows,
+  statusColumns,
+  statusOf,
   sizeLabel,
   whenLabel,
 } from './artifactModel';
@@ -106,5 +113,109 @@ describe('the page that shows artifacts', () => {
   it('has a policy that stops a frame from sending itself to another site, in dev too', () => {
     expect(viteConfig).toContain("frame-src 'self'");
     expect(viteConfig).toContain("img-src 'self' data: blob:");
+  });
+});
+
+describe('sheets', () => {
+  const content = JSON.stringify({
+    sheets: [
+      { name: 'Recette', preamble: ['Titre', 3], columns: ['N°', 'Résultat'], rows: [['1', 'Réussi'], ['2', 'Échec'], [3, 'x']], total_rows: 9, truncated: true },
+      { name: 'Vide', columns: [], rows: [] },
+      { name: 'Cassée', columns: 'x', rows: [] },
+      'oops',
+    ],
+  });
+  it('reads well-formed sheets and drops the others', () => {
+    const sheets = parseSheets(content);
+    expect(sheets.map((s) => s.name)).toEqual(['Recette', 'Vide']);
+    expect(sheets[0].preamble).toEqual(['Titre']);
+    expect(sheets[0].rows[2]).toEqual(['3', 'x']);
+    expect(sheets[0].truncated).toBe(true);
+    expect(sheets[0].total_rows).toBe(9);
+  });
+  it('gives nothing for broken content', () => {
+    expect(parseSheets('nope')).toEqual([]);
+    expect(parseSheets('{"sheets":3}')).toEqual([]);
+    expect(parseSheets('[]')).toEqual([]);
+  });
+});
+
+describe('status words', () => {
+  it('knows pass, fail and to-do in English and French', () => {
+    for (const w of ['OK', 'Réussi', 'réussi', 'Passed', '✅', 'Validé']) expect(statusOf(w)).toBe('pass');
+    for (const w of ['KO', 'Échec', 'Echec', 'Failed', '❌', 'Erreur']) expect(statusOf(w)).toBe('fail');
+    for (const w of ['À confirmer', 'À faire à la main', 'To do', 'En attente', 'Non testable sur staging', 'N/A']) {
+      expect(statusOf(w)).toBe('todo');
+    }
+  });
+  it('does not take ordinary text for a status', () => {
+    expect(statusOf('')).toBeNull();
+    expect(statusOf('Connexion avec le compte Core Team')).toBeNull();
+    expect(statusOf('x'.repeat(60))).toBeNull();
+    expect(statusOf('Non')).toBe('fail');
+    expect(statusOf('Non applicable')).toBe('todo');
+    expect(statusOf('No comment')).toBeNull();
+    expect(statusOf('Nonobstant')).toBeNull();
+  });
+  it('finds the status columns only when the column is really made of statuses', () => {
+    const table = {
+      columns: ['Test', 'Résultat', 'Détail'],
+      rows: [['a', 'Réussi', 'ok je pense'], ['b', 'Échec', 'x'], ['c', 'Réussi', 'y'], ['d', 'À confirmer', 'z']],
+    };
+    expect([...statusColumns(table)]).toEqual([1]);
+    expect(statusColumns({ columns: ['R'], rows: [['OK'], ['KO']] }).size).toBe(0); // too few cells
+  });
+});
+
+describe('sorting and filtering', () => {
+  const rows = [['b', '10'], ['a', '9'], ['', '1'], ['c', '100']];
+  it('sorts numbers as numbers and puts empty cells last, both ways', () => {
+    expect(sortRows(rows, 1, 'asc').map((r) => r[1])).toEqual(['1', '9', '10', '100']);
+    expect(sortRows(rows, 1, 'desc').map((r) => r[1])).toEqual(['100', '10', '9', '1']);
+    expect(sortRows(rows, 0, 'asc').map((r) => r[0])).toEqual(['a', 'b', 'c', '']);
+    expect(sortRows(rows, 0, 'desc').map((r) => r[0])).toEqual(['c', 'b', 'a', '']);
+  });
+  it('is stable and does not touch its input', () => {
+    const same = [['x', '1'], ['x', '2'], ['x', '3']];
+    expect(sortRows(same, 0, 'desc').map((r) => r[1])).toEqual(['1', '2', '3']);
+    const copy = rows.map((r) => [...r]);
+    sortRows(rows, 0, 'asc');
+    expect(rows).toEqual(copy);
+  });
+  it('sorts text with embedded numbers naturally and reads comma decimals and percents', () => {
+    expect(sortRows([['t10'], ['t2'], ['t1']], 0, 'asc').map((r) => r[0])).toEqual(['t1', 't2', 't10']);
+    expect(sortRows([['12,5%'], ['9%'], ['100%']], 0, 'asc').map((r) => r[0])).toEqual(['9%', '12,5%', '100%']);
+  });
+  it('filters on every word, in any column, ignoring case and accents', () => {
+    const data = [['Connexion', 'Échec'], ['Paiement', 'Réussi'], ['Connexion', 'Réussi']];
+    expect(filterRows(data, 'connexion echec')).toEqual([['Connexion', 'Échec']]);
+    expect(filterRows(data, 'REUSSI')).toHaveLength(2);
+    expect(filterRows(data, '   ')).toBe(data);
+    expect(filterRows(data, 'zzz')).toEqual([]);
+  });
+  it('does not match across two cells', () => {
+    expect(filterRows([['ab', 'cd']], 'bc')).toEqual([]);
+  });
+});
+
+describe('export', () => {
+  it('offers what the server accepts for each type', () => {
+    expect(exportChoices('html').map((c) => c.format)).toEqual(['html']);
+    expect(exportChoices('markdown').map((c) => c.format)).toEqual(['md']);
+    expect(exportChoices('csv').map((c) => c.format)).toEqual(['csv', 'xlsx']);
+    expect(exportChoices('json').map((c) => c.format)).toEqual(['json']);
+    expect(exportChoices('json', [], true).map((c) => c.format)).toEqual(['json', 'xlsx']);
+    expect(exportChoices('nope')).toEqual([]);
+  });
+  it('gives a spreadsheet its workbook and one CSV per sheet', () => {
+    const choices = exportChoices('sheets', ['Recette', 'Synthèse']);
+    expect(choices.map((c) => [c.format, c.sheet])).toEqual([['xlsx', undefined], ['csv', 0], ['csv', 1]]);
+    expect(choices[2].label).toBe('CSV: Synthèse');
+  });
+  it('reads the file name of a download', () => {
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''Recette-CRM-Synth%C3%A8se.csv", 'x')).toBe('Recette-CRM-Synthèse.csv');
+    expect(filenameFromDisposition('attachment; filename="a.csv"', 'x')).toBe('a.csv');
+    expect(filenameFromDisposition(null, 'fallback.bin')).toBe('fallback.bin');
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A", 'f')).toBe('f');
   });
 });

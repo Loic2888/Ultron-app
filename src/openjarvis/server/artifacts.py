@@ -15,7 +15,10 @@ This module is the only place that writes the store, and it enforces the limits.
 from __future__ import annotations
 
 import contextlib
+import csv
 import fcntl
+import html as htmllib
+import io
 import json
 import os
 import re
@@ -26,11 +29,24 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-TYPES = {"html": "html", "markdown": "md", "csv": "csv", "json": "json"}
+from openjarvis.server import xlsx
+
+TYPES = {
+    "html": "html",
+    "markdown": "md",
+    "csv": "csv",
+    "json": "json",
+    "sheets": "json",
+}
 MAX_BYTES = 2_000_000  # per version, as UTF-8
 MAX_ARTIFACTS = 200
 MAX_VERSIONS = 20
 MAX_TITLE = 120
+MAX_SHEETS = 20
+MAX_ROWS = 5000
+MAX_COLS = 100
+MAX_CELL = 2000
+IMPORT_EXTENSIONS = (".xlsx", ".csv")
 ID_RE = re.compile(r"^a-[0-9a-f]{12}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -92,7 +108,51 @@ def _check_content(kind: str, content: Any) -> str:
             json.loads(content)
         except ValueError as exc:
             raise ArtifactError(f"The content is not valid JSON: {exc}") from None
+    if kind == "sheets":
+        _check_sheets(content)
     return content
+
+
+def _check_sheets(content: str) -> None:
+    """``{"sheets": [{"name", "columns": [str], "rows": [[str]]}]}`` within the caps."""
+    try:
+        data = json.loads(content)
+    except ValueError as exc:
+        raise ArtifactError(f"The content is not valid JSON: {exc}") from None
+    sheets = data.get("sheets") if isinstance(data, dict) else None
+    if not isinstance(sheets, list) or not 1 <= len(sheets) <= MAX_SHEETS:
+        raise ArtifactError(
+            f'Expected {{"sheets": [...]}} with 1 to {MAX_SHEETS} sheets.'
+        )
+    for sheet in sheets:
+        if not isinstance(sheet, dict) or not isinstance(sheet.get("name"), str):
+            raise ArtifactError("Each sheet needs a text name.")
+        columns, rows = sheet.get("columns"), sheet.get("rows")
+        if not isinstance(columns, list) or not all(
+            isinstance(c, str) for c in columns
+        ):
+            raise ArtifactError(
+                f"Sheet {sheet['name']!r}: columns must be a list of text."
+            )
+        if len(columns) > MAX_COLS:
+            raise ArtifactError(f"Sheet {sheet['name']!r}: at most {MAX_COLS} columns.")
+        if not isinstance(rows, list) or len(rows) > MAX_ROWS:
+            raise ArtifactError(f"Sheet {sheet['name']!r}: at most {MAX_ROWS} rows.")
+        for row in rows:
+            if (
+                not isinstance(row, list)
+                or len(row) > MAX_COLS
+                or not all(isinstance(c, str) and len(c) <= MAX_CELL for c in row)
+            ):
+                raise ArtifactError(
+                    f"Sheet {sheet['name']!r}: rows are lists of text "
+                    f"(at most {MAX_COLS} cells of {MAX_CELL} characters)."
+                )
+        pre = sheet.get("preamble", [])
+        if not isinstance(pre, list) or not all(isinstance(x, str) for x in pre):
+            raise ArtifactError(
+                f"Sheet {sheet['name']!r}: preamble must be a list of text."
+            )
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -176,6 +236,127 @@ def create(
     return _public(meta)
 
 
+def _source_file(path: str, repo: Optional[str]) -> Path:
+    """The file to import: inside the window's repo, a spreadsheet, a sane size."""
+    if not repo:
+        raise ArtifactError("Importing a file needs the repo of the window.")
+    text = str(path or "").strip()
+    if not text:
+        raise ArtifactError("A file path is required.")
+    if "\x00" in text:
+        raise ArtifactError("This file path is not valid.")
+    base = Path(repo).resolve()
+    raw = Path(text)
+    found = (raw if raw.is_absolute() else base / raw).resolve()
+    if found != base and base not in found.parents:
+        raise ArtifactError("The file must be inside the repo of this window.")
+    if found.suffix.lower() not in IMPORT_EXTENSIONS:
+        raise ArtifactError(
+            f"Only {', '.join(IMPORT_EXTENSIONS)} files can be imported."
+        )
+    if not found.is_file():
+        raise ArtifactError(f"No such file: {raw}")
+    # Before reading a single byte: a data export of several GB is a real case.
+    if found.stat().st_size > xlsx.MAX_FILE:
+        raise ArtifactError(
+            f"The file is too large (at most {xlsx.MAX_FILE // 1_000_000} MB)."
+        )
+    return found
+
+
+def _csv_sheet(found: Path) -> dict[str, Any]:
+    with found.open("rb") as handle:
+        raw = handle.read(xlsx.MAX_FILE + 1)  # never more, even if the file grows
+    if len(raw) > xlsx.MAX_FILE:
+        raise ArtifactError(
+            f"The file is too large (at most {xlsx.MAX_FILE // 1_000_000} MB)."
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    first = text.split("\n", 1)[0]
+    sep = max((",", ";", "\t"), key=first.count)
+    try:
+        rows = [
+            [cell[:MAX_CELL] for cell in row[:MAX_COLS]]
+            for row in csv.reader(io.StringIO(text), delimiter=sep)
+            if any(c.strip() for c in row)
+        ]
+    except csv.Error as exc:
+        raise ArtifactError(f"This CSV cannot be read: {exc}.") from None
+    head = rows[0] if rows else []
+    body = rows[1:]
+    return {
+        "name": found.stem[:31] or "Sheet",
+        "preamble": [],
+        "columns": head,
+        "rows": body[:MAX_ROWS],
+        "total_rows": len(body),
+        "truncated": len(body) > MAX_ROWS,
+    }
+
+
+def _fit(sheets: list[dict[str, Any]]) -> tuple[str, bool]:
+    """The sheets as one version's content: rows are dropped (and said so) if needed."""
+    limit = max(len(s["rows"]) for s in sheets) if sheets else 0
+    cut = False
+    while True:
+        shown = []
+        for sheet in sheets:
+            rows = sheet["rows"][:limit]
+            shown.append(
+                {
+                    **sheet,
+                    "rows": rows,
+                    "truncated": bool(sheet.get("truncated"))
+                    or len(rows) < len(sheet["rows"]),
+                }
+            )
+        text = json.dumps({"sheets": shown}, ensure_ascii=False)
+        if len(text.encode("utf-8")) <= MAX_BYTES or limit <= 20:
+            return text, cut or any(s["truncated"] for s in shown)
+        limit = max(20, limit // 2)
+        cut = True
+
+
+def import_file(
+    title: str, path: str, *, repo: Optional[str], window: Optional[str] = None
+) -> dict[str, Any]:
+    """Make an artifact of a spreadsheet or CSV of the window repo (a table per sheet).
+
+    Read only: no macro runs, a formula shows the value Excel stored. The result
+    says whether rows or columns were left out.
+    """
+    found = _source_file(path, repo)
+    try:
+        if found.suffix.lower() == ".csv":
+            sheets = [_csv_sheet(found)]
+        else:
+            sheets = xlsx.read_workbook(
+                found,
+                max_sheets=MAX_SHEETS,
+                max_rows=MAX_ROWS,
+                max_cols=MAX_COLS,
+                max_cell=MAX_CELL,
+            )
+    except xlsx.XlsxError as exc:
+        raise ArtifactError(str(exc)) from None
+    if not sheets:
+        raise ArtifactError("This file has no sheet.")
+    text, truncated = _fit(sheets)
+    made = create(title, "sheets", text, repo=repo, window=window)
+    made["sheets"] = [s["name"] for s in sheets]
+    made["truncated"] = truncated
+    if truncated:
+        made["note"] = (
+            "Some rows or columns were left out (limits: "
+            f"{MAX_ROWS} rows, {MAX_COLS} columns, {MAX_BYTES // 1_000_000} MB; "
+            "a very large sheet is read only in part)."
+        )
+    return made
+
+
 def update(
     artifact_id: str, content: str, title: Optional[str] = None
 ) -> dict[str, Any]:
@@ -234,3 +415,214 @@ def read(artifact_id: str, version: Optional[int] = None) -> dict[str, Any]:
 
 def purge_for_tests(artifact_id: str) -> None:  # pragma: no cover - test helper
     shutil.rmtree(_dir(artifact_id), ignore_errors=True)
+
+
+# ---- export ------------------------------------------------------------------------
+
+#: What each type can be downloaded as. The page of an HTML artifact is already one
+#: self-contained file (it may not load anything from outside), markdown stays text.
+EXPORTS: dict[str, tuple[str, ...]] = {
+    "html": ("html",),
+    "markdown": ("md",),
+    "csv": ("csv", "xlsx"),
+    "json": ("json", "xlsx"),
+    "sheets": ("xlsx", "csv"),
+}
+MIME = {
+    "html": "text/html; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+#: The policy that goes in front of an HTML artifact, in the app and in a download.
+#: Same text as `ARTIFACT_CSP` in `frontend/.../artifactModel.ts` (a test checks).
+ARTIFACT_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data:; font-src data:; media-src data:"
+)
+
+
+def protected_html(html: str) -> str:
+    """A page with our doctype and policy first, so it loads nothing from outside.
+
+    This is the document shown in the app, inside a sandboxed frame of the app.
+    """
+    return (
+        '<!doctype html><meta http-equiv="Content-Security-Policy" '
+        f'content="{ARTIFACT_CSP}">{html}'
+    )
+
+
+def standalone_html(html: str) -> str:
+    """The page as a file to open or to put on Drive: the page inside a sandboxed frame.
+
+    A policy in a ``<meta>`` stops what a page *loads*, not a page that sends itself
+    elsewhere (``location=...``, ``<meta refresh>``): in the app the frame around it
+    does that, so a file brings its own frame. The frame has ``allow-scripts`` only:
+    no top navigation, no same origin, no forms, no popups. The wrapper has no
+    script of its own; the page is inside ``srcdoc``, escaped.
+    """
+    inner = htmllib.escape(protected_html(html), quote=True)
+    return (
+        '<!doctype html><meta charset="utf-8">'
+        f'<meta http-equiv="Content-Security-Policy" content="{ARTIFACT_CSP}">'
+        "<style>html,body,iframe{margin:0;border:0;width:100%;height:100%}</style>"
+        '<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" '
+        f'srcdoc="{inner}"></iframe>'
+    )
+
+
+_SECRET_HEADER = re.compile(
+    r"(?i)pass(?:word|wd)?\b|mot\s*de\s*passe|\bmdp\b|secret|token|api[\s_-]*key|"
+    r"cl[ée]\s*(?:api|secr)"
+)
+
+
+def secret_columns(art: dict[str, Any]) -> list[str]:
+    """Names of the table columns that look like passwords or keys and hold values."""
+    if art["type"] not in ("csv", "json", "sheets"):
+        return []
+    try:
+        sheets = sheets_of(art)
+    except (ArtifactError, ValueError):
+        return []
+    found: list[str] = []
+    for sheet in sheets:
+        for i, name in enumerate(sheet["columns"]):
+            if not _SECRET_HEADER.search(name):
+                continue
+            if any(len(r) > i and str(r[i]).strip() for r in sheet["rows"]):
+                found.append(name)
+    return found
+
+
+def file_stem(title: str) -> str:
+    """A title as a safe file name (letters, digits, dot, dash; 80 characters)."""
+    stem = re.sub(r"[^\w.-]+", "-", title.strip(), flags=re.UNICODE).strip("-.")
+    return stem[:80] or "artifact"
+
+
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)?%?")
+
+
+def csv_cell(value: Any) -> str:
+    """A cell as a CSV file may carry it: never something a spreadsheet would run.
+
+    Excel and Sheets calculate a cell that starts with ``=``, ``+``, ``-`` or ``@``
+    when a CSV is opened (``=HYPERLINK(...)``, ``=cmd|...``). Such a cell gets a
+    leading quote, which is the usual remedy; a plain number (``-12``, ``+3,5``) is
+    left as it is.
+    """
+    text = "" if value is None else str(value)
+    if text.startswith(_FORMULA_START) and not _NUMBER.fullmatch(text.strip()):
+        return "'" + text
+    return text
+
+
+def _csv_text(columns: list[str], rows: list[list[str]]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow([csv_cell(c) for c in columns])
+    writer.writerows([[csv_cell(c) for c in row] for row in rows])
+    return out.getvalue()
+
+
+def safe_csv(text: str) -> str:
+    """A CSV text with every cell made safe, keeping its separator."""
+    first = text.split("\n", 1)[0]
+    sep = max((",", ";", "\t"), key=first.count)
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=sep, lineterminator="\r\n")
+    try:
+        for row in csv.reader(io.StringIO(text), delimiter=sep):
+            writer.writerow([csv_cell(c) for c in row])
+    except csv.Error as exc:
+        raise ArtifactError(f"This CSV cannot be read: {exc}.") from None
+    return out.getvalue()
+
+
+def sheets_of(art: dict[str, Any]) -> list[dict[str, Any]]:
+    """The artifact as sheets ``{name, columns, rows}`` (csv, json list, sheets)."""
+    kind, content = art["type"], art["content"]
+    if kind == "sheets":
+        return json.loads(content)["sheets"]
+    if kind == "csv":
+        rows = [
+            r for r in csv.reader(io.StringIO(content)) if any(c.strip() for c in r)
+        ]
+        if not rows:
+            raise ArtifactError("This CSV is empty.")
+        return [{"name": art["title"][:31], "columns": rows[0], "rows": rows[1:]}]
+    if kind == "json":
+        data = json.loads(content)
+        ok = isinstance(data, list) and data and all(isinstance(r, dict) for r in data)
+        if not ok:
+            raise ArtifactError("Only a JSON list of objects can become a table.")
+        columns: list[str] = []
+        for record in data:
+            columns += [k for k in record if k not in columns]
+
+        def shown(v: Any) -> str:
+            if v is None:
+                return ""
+            return (
+                json.dumps(v, ensure_ascii=False)
+                if isinstance(v, (dict, list))
+                else str(v)
+            )
+
+        rows = [[shown(r.get(c)) for c in columns] for r in data]
+        return [{"name": art["title"][:31], "columns": columns, "rows": rows}]
+    raise ArtifactError("This type has no table.")
+
+
+def export(
+    artifact_id: str,
+    fmt: str,
+    version: Optional[int] = None,
+    sheet: Optional[int] = None,
+) -> tuple[bytes, str, str]:
+    """``(file bytes, file name, media type)`` of an artifact in one of its formats."""
+    art = read(artifact_id, version)
+    kind = art["type"]
+    if fmt not in EXPORTS.get(kind, ()):
+        raise ArtifactError(
+            f"A {kind} artifact can be exported as: {', '.join(EXPORTS.get(kind, ()))}."
+        )
+    name = f"{file_stem(art['title'])}.{fmt}"
+    if kind == "html":
+        return standalone_html(art["content"]).encode("utf-8"), name, MIME[fmt]
+    if kind == "csv" and fmt == "csv":
+        return safe_csv(art["content"]).encode("utf-8"), name, MIME["csv"]
+    if kind == "markdown" or kind == fmt:
+        return art["content"].encode("utf-8"), name, MIME[fmt]
+    sheets = sheets_of(art)
+    if fmt == "csv":
+        index = 0 if sheet is None else sheet
+        if not 0 <= index < len(sheets):
+            raise ArtifactError(f"No such sheet (0 to {len(sheets) - 1}).")
+        chosen = sheets[index]
+        if len(sheets) > 1:
+            name = f"{file_stem(art['title'])}-{file_stem(chosen['name'])}.csv"
+        # A BOM so that Excel reads the accents right.
+        text = "\ufeff" + _csv_text(chosen["columns"], chosen["rows"])
+        return text.encode("utf-8"), name, MIME["csv"]
+    # The title lines found above a table go back above it.
+    book = []
+    for sh in sheets:
+        pre = [line for line in sh.get("preamble") or [] if isinstance(line, str)]
+        if pre:
+            sh = {
+                **sh,
+                "columns": [pre[0]],
+                "rows": [[line] for line in pre[1:]] + [sh["columns"]] + sh["rows"],
+            }
+        book.append(sh)
+    try:
+        return xlsx.write_workbook(book), name, MIME["xlsx"]
+    except xlsx.XlsxError as exc:
+        raise ArtifactError(str(exc)) from None

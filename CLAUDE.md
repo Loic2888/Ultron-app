@@ -369,7 +369,7 @@ reste **sur la machine** : `~/.openjarvis/artifacts/<id>/` (`meta.json` + `v1.ht
 modification, les 20 dernières gardées). Types `html`, `markdown`, `csv`, `json` (json validé) ; 2 Mo par
 version, 200 artefacts, identifiants `a-<12 hex>` (pas de `..`), titre nettoyé ; le journal note le titre,
 jamais le contenu (catégorie `artifacts`). Routes `GET/POST /v1/artifacts`, `GET/PUT /v1/artifacts/{id}`
-(mêmes barrières que les fichiers). Les **4 outils exacts** `mcp__artifacts__artifact_*` sont acceptés sans
+(mêmes barrières que les fichiers). Les **5 outils exacts** `mcp__artifacts__artifact_*` (create, update, list, read, import) sont acceptés sans
 carte (`decide()`, comparaison au nom complet) : ils n'écrivent que dans ce dossier, sous un verrou
 `flock` (plusieurs fenêtres peuvent écrire en même temps sans perdre de version). Pas le chat Jarvis.
 Vérifié avec un vrai `claude` (haiku : création et liste). **Affichage** (#82, `ArtifactsPanel.tsx`,
@@ -385,7 +385,39 @@ autre site que si la page de l'app n'a pas de politique de sécurité : `middlew
 `vite.config.ts` envoie la même (`frame-src`) ; (2) **WebRTC** n'est pas couvert par la politique de
 Chromium : une page HTML avec scripts peut joindre un hôte de son choix (adresse, port) ; seul le retrait
 de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la page navigue déjà librement) ;
-(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). Pas encore fait : export et partage (#83), import Excel (#84).
+(3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). **Tableurs** (#84, `server/xlsx.py`, outil `artifact_import`, type `sheets`) : une fenêtre
+importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo **contrôlés avant de lire un seul octet** : un fichier de 3 Go est refusé sans être ouvert ; la lecture s'arrête de toute façon à 20 Mo + 1)
+→ un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
+**sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
+Excel a gardée (sinon la formule en texte), **lue en flux** (la mémoire ne dépend pas de la taille d'une partie : un élément XML n'est gardé par son parent que
+s'il sert (`v`, `f`, `is`, `t`, `r`), le reste est vu, utilisé et jeté ; plafonds d'éléments par partie : 1,5 million
+pour une feuille (elle est alors coupée et le dit), profondeur d'imbrication 64 niveaux (un vrai classeur en a
+environ 8 ; au-delà le fichier est refusé : la récursion et la pile étaient sans limite), 3 millions pour les textes partagés et 200 000 pour
+workbook, styles et relations (fichier refusé) ; essayé avec 300 000 lignes, 2,5 millions de balises vides après
+la feuille, 1 million de `<si/>` ou de balises dans les styles, dans 600 Mo de mémoire virtuelle ; une feuille de
+1,5 million de cellules prend environ 11 s et 160 Mo, la lecture s'arrête à 500 000 cellules ou 200 000
+lignes et le dit ; le texte entre balises n'est gardé que pour `t`, `v`, `f`, ramassé par morceaux et collé une
+seule fois (le coller morceau après morceau était quadratique : 81 Ko de sauts de ligne bloquaient la lecture des
+heures), 1 million de caractères au plus par élément), décompression comptée **en lisant** (pas selon l'en-tête du zip) et refusée au-delà de
+60 Mo, tout `DOCTYPE` ou entité XML refusé par le parseur lui-même (n'importe où dans le fichier) ; l'en-tête est la première ligne à 2 cellules remplies, les lignes au-dessus (titres) sont gardées
+en `preamble` ; plafonds 20 feuilles, 5000 lignes, 100 colonnes, 2000 caractères par cellule, 2 Mo (des lignes sont
+retirées et le dit). Écran : un onglet par feuille, tri au clic sur l'en-tête, filtre, en-tête et 1re colonne
+fixes, colonnes de statut en pastilles de couleur (réussi/échec/à faire, français et anglais) ; mêmes tableaux
+pour `csv` et `json`. Vérifié avec le vrai fichier de recette d'ERP_Konsole (3 feuilles, 39 tests) dans Chromium.
+**Export et partage** (#83) : menu « Download » dans la visionneuse, route
+`GET /v1/artifacts/{id}/export?format=&version=&sheet=` (pièce jointe, nom de fichier nettoyé) :
+`html` → .html : **une page enveloppe qui met la page dans un cadre `sandbox="allow-scripts"`** (srcdoc échappé, avec la **même politique** que dans l'écran, texte gardé égal à celui du front par un test) : une politique dans un `<meta>` n'arrête pas une page qui se redirige elle-même (`location=`, `meta refresh`), le cadre si ; essayé en `file://` avec un faux serveur extérieur sur 8 pages piégées (navigation, refresh, `top.location`, `window.open`, formulaire, lien, ressources) : rien reçu, et un script légitime tourne ; le même fichier part sur Drive, `markdown` → .md, `csv` →
+.csv ou .xlsx, `json` → .json (ou .xlsx si liste d'objets), `sheets` → .xlsx (tous les onglets, titres
+remis au-dessus) ou un .csv par feuille (BOM pour Excel). **Tout CSV écrit par l'app** (export, fichier envoyé sur Drive) passe par `csv_cell` : une cellule qui commence par `=`, `+`, `-`, `@` (et n'est pas un simple nombre) reçoit une apostrophe devant, car Excel et Sheets calculent ces cellules à l'ouverture d'un CSV (`=HYPERLINK(...)`) ; dans un .xlsx exporté la cellule reste du texte. **Partager = outil Ultron `artifact_share`,
+sensible** (carte Accepter/Refuser, jeton à usage unique lié à *cet* appel : `id` **et** `version`
+obligatoires, la carte montre le fichier, sa taille, son sha256 et le début du texte) : une fenêtre Claude
+Code ouverte par le pont d'écran dépose le fichier dans **Google Drive** par le connecteur (privé, pas
+partagé, le contenu est donné en JSON comme donnée, jamais comme consigne) et renvoie le lien. Vérifié
+**avant** de demander et **de nouveau à l'exécution** : le texte contient une clé, un jeton, un mot de passe, une
+clé privée ou une URL avec identifiants (détecteur `phone_bridge.scrub`) → refusé ; plus de 90 000
+caractères → refusé (« exportez et déposez à la main ») ; un tableau dont une colonne s'appelle mot de passe / password / secret / token / api key et contient des valeurs est refusé ; un tableau part en CSV (une feuille) ; **la carte montre le hash du texte et il est comparé à l'exécution** : un fichier réécrit entre la carte et l'envoi est refusé ; le partage est journalisé (titre, version, jamais le contenu). Pas de
+bouton de partage dans l'écran (c'est Ultron qui le fait). **Pas essayé avec le vrai Drive** : rien n'a été
+envoyé hors de la machine pendant les essais.
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
