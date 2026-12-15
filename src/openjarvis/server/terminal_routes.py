@@ -50,7 +50,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 logger = logging.getLogger(__name__)
 
-MAX_SESSIONS = 8
+MAX_SESSIONS = 10
 MAX_INPUT_BYTES = 256 * 1024
 AUTH_TIMEOUT_SECONDS = 5.0
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}

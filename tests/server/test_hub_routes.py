@@ -48,12 +48,13 @@ async def never():
     return False
 
 
-def build(subs, chats=None, shells=None, br=None):
+def build(subs, chats=None, shells=None, br=None, evicted=()):
     return hub.build_sources(
         [hub.Sub(**s) for s in subs],
         find_chat=(chats or {}).get,
         find_term=(shells or {}).get,
         bridge=br or bridge(),
+        was_evicted=lambda sid: sid in evicted,
     )
 
 
@@ -104,6 +105,16 @@ async def test_unknown_things_are_reported_as_missing_at_once():
     out = await hub.poll(sources, missing, 5, disconnected=never)
     assert {m["id"] for m in out["ended"]} == {"gone", "gone2"}
     assert all(m["ended"] == "missing" for m in out["ended"])
+
+
+async def test_a_chat_freed_to_make_room_is_reported_as_evicted():
+    sources, missing = build(
+        [{"ch": "chat", "id": "freed"}, {"ch": "chat", "id": "gone"}],
+        evicted={"freed"},
+    )
+    out = await hub.poll(sources, missing, 5, disconnected=never)
+    by = {m["id"]: m["ended"] for m in out["ended"]}
+    assert by == {"freed": "evicted", "gone": "missing"}
 
 
 async def test_closed_chat_and_exited_shell_end():

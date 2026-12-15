@@ -400,6 +400,10 @@ class TestSessions:
         ids = {s["id"] for s in a.call("GET", "/v1/claude/sessions").json()["sessions"]}
         assert ids == {second["id"], third["id"]}
         assert a.call("GET", f"/v1/claude/sessions/{first['id']}").status_code == 404
+        # The page is told it was freed for room, not that it vanished.
+        mgr = cr.manager_of(a.client.app)
+        assert first["id"] in mgr.evicted
+        assert second["id"] not in mgr.evicted
 
     def test_full_house_refuses_when_every_chat_is_in_use(
         self, home, fake_claude, api, monkeypatch
