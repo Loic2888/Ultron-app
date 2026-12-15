@@ -465,7 +465,11 @@ def read_workbook(
     Rows and columns past the caps are dropped and ``truncated`` says so;
     ``total_rows`` counts what was there (up to ``MAX_SCAN_ROWS`` lines are read).
     """
-    data = source if isinstance(source, bytes) else Path(source).read_bytes()
+    if isinstance(source, bytes):
+        data = source
+    else:
+        with Path(source).open("rb") as handle:
+            data = handle.read(MAX_FILE + 1)  # never more, whatever the file size
     if len(data) > MAX_FILE:
         raise XlsxError(f"The file is too large (at most {MAX_FILE // 1_000_000} MB).")
     try:

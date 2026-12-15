@@ -585,3 +585,42 @@ def test_a_normal_workbook_is_far_below_the_depth_limit():
     assert xlsx.MAX_DEPTH >= 16
     (sheet,) = xlsx.read_workbook(book({"S": [["a", "b"], ["1", "2"]]}), **CAPS)
     assert sheet["rows"] == [["1", "2"]]
+
+
+# ---- a huge file is refused before it is read ------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["big.csv", "big.xlsx"])
+def test_a_huge_file_is_refused_without_being_read(repo, monkeypatch, name):
+    path = repo / name
+    with open(path, "wb") as handle:
+        handle.truncate(3 * 1024**3)  # 3 GB, a hole: it costs nothing on disk
+
+    def forbidden(self, *args, **kwargs):
+        raise AssertionError("the file must not be read")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    real_open = Path.open
+
+    def guarded_open(self, *args, **kwargs):
+        if self == path.resolve() or self == path:
+            raise AssertionError("the file must not even be opened")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    with pytest.raises(artifacts.ArtifactError, match="too large"):
+        artifacts.import_file("Gros", name, repo=str(repo))
+
+
+def test_a_file_that_grows_after_the_check_is_still_read_at_most_to_the_limit(
+    repo, monkeypatch
+):
+    monkeypatch.setattr(xlsx, "MAX_FILE", 1000)
+    path = repo / "grows.xlsx"
+    path.write_bytes(b"x" * 5000)
+    with pytest.raises(xlsx.XlsxError, match="too large"):
+        xlsx.read_workbook(path, **CAPS)
+    (repo / "grows.csv").write_bytes(b"a,b\n" + b"1,2\n" * 2000)
+    monkeypatch.setattr(artifacts, "_source_file", lambda p, r: repo / "grows.csv")
+    with pytest.raises(artifacts.ArtifactError, match="too large"):
+        artifacts.import_file("G", "grows.csv", repo=str(repo))

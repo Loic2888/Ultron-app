@@ -386,7 +386,7 @@ autre site que si la page de l'app n'a pas de politique de sécurité : `middlew
 Chromium : une page HTML avec scripts peut joindre un hôte de son choix (adresse, port) ; seul le retrait
 de `allow-scripts` l'éviterait, risque accepté (la fenêtre qui a écrit la page navigue déjà librement) ;
 (3) une image de markdown n'est affichée que si ses données sont dans le texte (`data:image/…`). **Tableurs** (#84, `server/xlsx.py`, outil `artifact_import`, type `sheets`) : une fenêtre
-importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo)
+importe un `.xlsx` ou `.csv` **de son propre repo** (chemin relatif, liens suivis et refusés s'ils sortent du repo, 20 Mo **contrôlés avant de lire un seul octet** : un fichier de 3 Go est refusé sans être ouvert ; la lecture s'arrête de toute façon à 20 Mo + 1)
 → un artefact `sheets` (`{"sheets":[{"name","preamble","columns","rows"}]}`, cellules en texte) ; lecture
 **sans bibliothèque** (zip + XML de la bibliothèque standard) : aucune macro, une formule donne la valeur que
 Excel a gardée (sinon la formule en texte), **lue en flux** (la mémoire ne dépend pas de la taille d'une partie : un élément XML n'est gardé par son parent que
