@@ -77,7 +77,8 @@ for line in sys.stdin:
             "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
             "input": {{"command": "echo hi"}}, "description": "say hi",
             "decision_reason": "Publish the file X (only you can open it)",
-            "decision_reason_type": "hook"}}}})
+            "decision_reason_type": "hook",
+            "decision_reason_hook_source": "settings"}}}})
         reply = json.loads(sys.stdin.readline())
         resp = reply["response"]["response"]
         out({{"type": "assistant", "message": {{"role": "assistant", "content": [
@@ -646,6 +647,7 @@ class TestApprovals:
         pending = a.call("GET", f"/v1/claude/sessions/{sid}").json()["pending"]
         assert [p["request_id"] for p in pending] == ["r1"]
         assert pending[0]["reason"].startswith("Publish the file X")
+        assert ask["reason_hook"] is True
 
     def test_accept_lets_the_tool_run(self, home, fake_claude, api):
         a = api()
@@ -1104,3 +1106,18 @@ def test_the_reason_of_a_request_is_clipped_and_ignored_when_not_text():
     assert cr._reason_of(" why ") == "why"
     long = cr._reason_of("x" * 5000)
     assert long is not None and len(long) <= cr.MAX_REASON + 2 and long.endswith("…")
+
+
+def test_only_the_text_of_the_apps_own_hook_counts_for_the_phone():
+    from openjarvis.server import claude_routes as cr
+
+    ok = {
+        "decision_reason": "x",
+        "decision_reason_type": "hook",
+        "decision_reason_hook_source": "settings",
+    }
+    assert cr._from_app_hook(ok) is True
+    assert cr._from_app_hook({**ok, "decision_reason_type": "rule"}) is False
+    assert cr._from_app_hook({**ok, "decision_reason_hook_source": "user"}) is False
+    assert cr._from_app_hook({**ok, "decision_reason": "  "}) is False
+    assert cr._from_app_hook({}) is False

@@ -202,6 +202,14 @@ def _reason_of(value: Any) -> Optional[str]:
     return text if len(text) <= MAX_REASON else text[:MAX_REASON].rstrip() + " …"
 
 
+def _from_app_hook(req: dict[str, Any]) -> bool:
+    return (
+        req.get("decision_reason_type") == "hook"
+        and req.get("decision_reason_hook_source") == "settings"
+        and _reason_of(req.get("decision_reason")) is not None
+    )
+
+
 def pr_gate_settings() -> dict[str, Any]:
     """Settings of the hooks imposed in code on every Claude Code window.
 
@@ -771,6 +779,9 @@ class Session:
                     "input": req.get("input"),
                     # Why `claude` asks (for a hook: the card text it wrote).
                     "reason": _reason_of(req.get("decision_reason")),
+                    # True only for the text of one of this app's own hooks (given
+                    # to `claude` by --settings): the phone card relies on that one.
+                    "reason_hook": _from_app_hook(req),
                 }
                 self.pending[rid] = item
                 await self.emit({"type": "jarvis", "kind": "approval", **item})

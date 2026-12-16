@@ -38,12 +38,13 @@ class AskingWindow(FakeWindow):
         self.answers: list[tuple[str, bool, str]] = []
         self.rules = rules or custom_rules.CustomRules()
 
-    async def ask(self, rid, tool, tool_input, reason=None):
+    async def ask(self, rid, tool, tool_input, reason=None, hook=True):
         item = {
             "request_id": rid,
             "tool_name": tool,
             "input": tool_input,
             "reason": reason,
+            "reason_hook": hook,
         }
         self.pending[rid] = item
         await self.push({"type": "jarvis", "kind": "approval", **item})
@@ -179,23 +180,30 @@ class TestReasonOnTheCard:
 
     def test_a_connector_tool_shows_its_reason_not_the_raw_arguments(self):
         tool = "mcp__claude_ai_Google_Drive__create_file"
-        text = pa.describe(tool, self.big, REPO, "Publish “Plan” (v1)\nOnly you.")
+        text = pa.describe(
+            tool, self.big, REPO, "Publish “Plan” (v1)\nOnly you.", from_hook=True
+        )
         assert text == "Publish “Plan” (v1)\nOnly you."
         assert "QUJD" not in text
 
     def test_without_a_reason_it_falls_back_to_the_arguments(self):
         tool = "mcp__claude_ai_Google_Drive__create_file"
         for reason in (None, "", "   ", 5):
-            text = pa.describe(tool, {"title": "Plan"}, REPO, reason)
+            text = pa.describe(tool, {"title": "Plan"}, REPO, reason, True)
             assert tool in text and '"title": "Plan"' in text
 
     def test_other_tools_keep_their_own_description(self):
-        text = pa.describe("Bash", {"command": "ls"}, REPO, "some reason")
+        text = pa.describe("Bash", {"command": "ls"}, REPO, "some reason", True)
         assert text.startswith("Run:") and "some reason" not in text
+
+    def test_a_reason_that_is_not_from_the_apps_hook_is_not_trusted(self):
+        tool = "mcp__claude_ai_Google_Drive__create_file"
+        text = pa.describe(tool, {"title": "Plan"}, REPO, "Allowed by a rule")
+        assert "Allowed by a rule" not in text and '"title": "Plan"' in text
 
     def test_a_long_reason_is_clipped(self):
         tool = "mcp__x__send"
-        text = pa.describe(tool, {}, REPO, "y" * 5000)
+        text = pa.describe(tool, {}, REPO, "y" * 5000, True)
         assert len(text) <= pa.MAX_REASON_CHARS + 2
 
 
@@ -249,6 +257,25 @@ class TestWindowCards:
             assert "Publish “Plan” (v1)" in text and "Becomes: Google Doc" in text
             assert "QUJD" not in text
             assert "confirm " in text  # still typed, never one tap
+            await close(bridge)
+
+        asyncio.run(go())
+
+    def test_a_reason_from_elsewhere_leaves_the_arguments_on_the_card(self):
+        async def go():
+            bridge, fake = make()
+            win = AskingWindow()
+            await followed(bridge, win)
+            await win.ask(
+                "r1",
+                "mcp__x__send_message",
+                {"to": "boss@example.com"},
+                "Looks fine to me",
+                hook=False,
+            )
+            await settle(bridge, fake, lambda: cards(fake))
+            text = cards(fake)[0]["text"]
+            assert "boss@example.com" in text and "Looks fine to me" not in text
             await close(bridge)
 
         asyncio.run(go())
