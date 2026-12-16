@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CloudUpload } from 'lucide-react';
 
-import { type DriveScope, getDriveScope, setDriveScope } from '../../lib/artifactsApi';
+import { type DriveScope, forgetDriveFolder, getDriveSettings, setDriveScope } from '../../lib/artifactsApi';
 
 const CHOICES: { value: DriveScope; label: string; hint: string }[] = [
   { value: 'private', label: 'Only me', hint: 'The file is private. Nobody else can open it.' },
@@ -15,12 +15,16 @@ const CHOICES: { value: DriveScope; label: string; hint: string }[] = [
 /** Settings → who can open an artifact a window publishes on your Google Drive (private until you change it). */
 export function ArtifactDriveSettingsCard() {
   const [scope, setScope] = useState<DriveScope | null>(null);
+  const [folder, setFolder] = useState<{ made: boolean; name: string } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    getDriveScope()
-      .then(setScope)
+    getDriveSettings()
+      .then((s) => {
+        setScope(s.scope);
+        setFolder({ made: s.folder, name: s.folder_name });
+      })
       .catch((err) => setError(err instanceof Error ? err.message : 'Could not read this setting.'));
   }, []);
 
@@ -29,6 +33,19 @@ export function ArtifactDriveSettingsCard() {
     setBusy(true);
     try {
       setScope(await setDriveScope(next));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forget = async () => {
+    setBusy(true);
+    try {
+      await forgetDriveFolder();
+      setFolder((f) => (f ? { ...f, made: false } : f));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save.');
@@ -66,6 +83,25 @@ export function ArtifactDriveSettingsCard() {
           </label>
         ))}
       </div>
+      {folder && (
+        <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+          <span>
+            Folder “{folder.name}” on your Drive:{' '}
+            {folder.made ? 'made, published files go in it.' : 'made with your first publication (a card asks you).'}
+          </span>
+          {folder.made && (
+            <button type="button" className="metal-btn text-xs" disabled={busy} onClick={() => void forget()}>
+              Forget it
+            </button>
+          )}
+        </div>
+      )}
+      {folder?.made && (
+        <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+          “Forget it” does not delete anything on Drive: the next publication just makes a new folder. Use it if you
+          deleted or renamed the folder.
+        </p>
+      )}
       <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
         A new version of an artifact is a new file on Drive, with a new link.
       </p>

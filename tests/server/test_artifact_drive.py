@@ -26,7 +26,12 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "oj"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(isettings, "is_enabled", lambda key: True)
+    drive.set_default_scope("private")
+    drive._write_settings({**drive._settings(), "folder_id": FOLDER})  # already made
     return tmp_path
+
+
+FOLDER = "1FolderIdFolderIdFolder"
 
 
 def sheets_art(rows=None):
@@ -228,7 +233,8 @@ def test_the_placeholder_is_replaced_by_the_frozen_content_behind_a_card():
     assert (
         new["textContent"] == rec["payload"] and "Le vrai contenu" in new["textContent"]
     )
-    assert "parentId" not in new and new["disableConversionToGoogleType"] is False
+    # the folder asked by the window is dropped: the file goes in the app's folder
+    assert new["parentId"] == FOLDER and new["disableConversionToGoogleType"] is False
     assert new["addAppProperties"] == [{"name": "jarvis_publish", "value": pid}]
     card = got["permissionDecisionReason"]
     assert "Page (v1)" in card and "Google Doc" in card and rec["sha256"][:16] in card
@@ -496,3 +502,103 @@ def test_no_link_is_kept_when_the_id_could_not_be_read():
     args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
     post_text(CREATE, "created, no json here", **args)
     assert artifacts.read(art)["drive"] == []
+
+
+# ---- the dedicated Drive folder ------------------------------------------------------
+
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def prepared_without_folder(share="private"):
+    drive.forget_folder()
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    return drive.prepare(art, share=share)
+
+
+def test_without_a_folder_the_first_call_makes_it_and_the_second_goes_inside():
+    made = prepared_without_folder()
+    first, second = made["next"]
+    pid = made["publish"]
+    assert first["arguments"] == {"title": f"publish-folder:{pid}"}
+    assert second["arguments"]["textContent"] == f"publish:{pid}"
+    assert record(pid)["needs_folder"] is True
+
+
+def test_with_a_folder_there_is_no_folder_call_and_the_file_goes_inside():
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    made = drive.prepare(art)
+    assert len(made["next"]) == 1 and record(made["publish"])["needs_folder"] is False
+    new = pre(CREATE, title="x", textContent=f"publish:{made['publish']}")
+    assert new["updatedInput"]["parentId"] == FOLDER
+
+
+def test_the_folder_call_is_replaced_by_the_fixed_name_behind_a_card():
+    pid = prepared_without_folder()["publish"]
+    out = pre(
+        CREATE,
+        title=f"publish-folder:{pid}",
+        parentId="elsewhere",
+        description="sneaky",
+        textContent="x",
+    )
+    assert out["permissionDecision"] == "ask"
+    assert out["updatedInput"] == {
+        "title": "Jarvis artefacts",
+        "contentMimeType": FOLDER_MIME,
+        "addAppProperties": [{"name": "jarvis_folder", "value": pid}],
+    }
+    assert "Jarvis artefacts" in out["permissionDecisionReason"]
+
+
+def test_the_folder_id_is_kept_and_the_file_waits_for_it():
+    pid = prepared_without_folder()["publish"]
+    # the file cannot be made before the folder exists
+    early = pre(CREATE, title="x", textContent=f"publish:{pid}")
+    assert early["permissionDecision"] == "deny"
+    folder_args = pre(CREATE, title=f"publish-folder:{pid}")["updatedInput"]
+    post(CREATE, {"id": "NewFolderId12345", "viewUrl": "u"}, **folder_args)
+    assert drive.folder_id() == "NewFolderId12345"
+    assert record(pid)["needs_folder"] is False and record(pid)["state"] == "prepared"
+    ok = pre(CREATE, title="x", textContent=f"publish:{pid}")
+    assert ok["permissionDecision"] == "ask"
+    assert ok["updatedInput"]["parentId"] == "NewFolderId12345"
+    # the scope kept by the setting survives the folder id
+    drive.set_default_scope("anyone_with_link")
+    assert drive.folder_id() == "NewFolderId12345"
+
+
+def test_the_folder_call_is_refused_when_it_should_not_happen():
+    pid = prepared_without_folder()["publish"]
+    assert (
+        pre(CREATE, title="publish-folder:0000000000000000")["permissionDecision"]
+        == "deny"
+    )
+    folder_args = pre(CREATE, title=f"publish-folder:{pid}")["updatedInput"]
+    post(CREATE, {"id": "NewFolderId12345"}, **folder_args)
+    # the folder exists now: a second one is refused
+    again = pre(CREATE, title=f"publish-folder:{pid}")
+    assert again["permissionDecision"] == "deny"
+    # expired
+    pid2 = prepared_without_folder()["publish"]
+    rec = record(pid2)
+    rec["expires"] = time.time() - 1
+    (drive.publish_dir() / f"{pid2}.json").write_text(json.dumps(rec))
+    assert pre(CREATE, title=f"publish-folder:{pid2}")["permissionDecision"] == "deny"
+
+
+def test_an_unreadable_folder_id_keeps_nothing_and_a_bad_one_is_ignored():
+    pid = prepared_without_folder()["publish"]
+    folder_args = pre(CREATE, title=f"publish-folder:{pid}")["updatedInput"]
+    post_text(CREATE, "folder made", **folder_args)
+    assert drive.folder_id() is None
+    post(CREATE, {"id": "../../etc"}, **folder_args)
+    assert drive.folder_id() is None
+    drive._write_settings({"folder_id": "bad id!"})
+    assert drive.folder_id() is None
+
+
+def test_forgetting_the_folder_keeps_the_scope():
+    drive.set_default_scope("anyone_with_link")
+    assert drive.folder_id() == FOLDER
+    drive.forget_folder()
+    assert drive.folder_id() is None and drive.default_scope() == "anyone_with_link"

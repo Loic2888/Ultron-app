@@ -45,7 +45,11 @@ def create_artifacts_router() -> APIRouter:
     @router.get("/v1/artifact-drive/settings")
     async def get_drive_settings(request: Request) -> dict[str, Any]:
         guard(request)
-        return {"scope": artifact_drive.default_scope()}
+        return {
+            "scope": artifact_drive.default_scope(),
+            "folder": artifact_drive.folder_id() is not None,
+            "folder_name": artifact_drive.FOLDER_NAME,
+        }
 
     @router.put("/v1/artifact-drive/settings")
     async def put_drive_settings(
@@ -58,6 +62,13 @@ def create_artifacts_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         journal.log("artifacts", f"Portée par défaut sur Drive : {scope}")
         return {"scope": scope}
+
+    @router.delete("/v1/artifact-drive/folder")
+    async def forget_drive_folder(request: Request) -> dict[str, Any]:
+        guard(request)
+        artifact_drive.forget_folder()
+        journal.log("artifacts", "Dossier Drive des artefacts oublié")
+        return {"folder": False}
 
     @router.get("/v1/artifacts")
     async def list_artifacts(request: Request) -> dict[str, Any]:
