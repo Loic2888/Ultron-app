@@ -194,7 +194,10 @@ def _public(meta: dict[str, Any]) -> dict[str, Any]:
         "versions",
         "size",
     )
-    return {k: meta.get(k) for k in keys}
+    shown = {k: meta.get(k) for k in keys}
+    drive = meta.get("drive")
+    shown["drive"] = drive if isinstance(drive, list) else []
+    return shown
 
 
 def create(

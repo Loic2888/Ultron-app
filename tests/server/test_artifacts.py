@@ -348,6 +348,28 @@ def test_routes_create_list_read_update():
     assert old["content"] == "<p>x</p>"
 
 
+def test_routes_drive_scope_setting():
+    c, h = _client()
+    assert c.get("/v1/artifact-drive/settings", headers=h).json() == {
+        "scope": "private"
+    }
+    put = c.put(
+        "/v1/artifact-drive/settings", json={"scope": "anyone_with_link"}, headers=h
+    )
+    assert put.json() == {"scope": "anyone_with_link"}
+    assert c.get("/v1/artifact-drive/settings", headers=h).json()["scope"] == (
+        "anyone_with_link"
+    )
+    bad = c.put("/v1/artifact-drive/settings", json={"scope": "world"}, headers=h)
+    assert bad.status_code == 400
+    c2, _ = _client()
+    assert c2.get("/v1/artifact-drive/settings").status_code == 403
+    assert (
+        c2.put("/v1/artifact-drive/settings", json={"scope": "private"}).status_code
+        == 403
+    )
+
+
 def test_routes_report_refusals_and_missing_things():
     c, h = _client()
     bad = c.post(

@@ -1,4 +1,5 @@
 /** Read the artifacts kept by the server (see server/artifacts_routes.py). */
+import type { DrivePublication } from '../components/Workbench/artifactModel';
 import { WorkspaceError, authedFetch, describeStatus } from './workspaceApi';
 
 export type ArtifactType = 'html' | 'markdown' | 'csv' | 'json' | 'sheets';
@@ -14,6 +15,7 @@ export interface ArtifactSummary {
   version: number;
   versions: number[];
   size: number;
+  drive?: DrivePublication[];
 }
 
 export interface ArtifactFull extends ArtifactSummary {
@@ -70,4 +72,27 @@ export async function downloadArtifact(
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
   return name;
+}
+
+export type DriveScope = 'private' | 'anyone_with_link';
+
+export const getDriveScope = () =>
+  getJson<{ scope: DriveScope }>('/v1/artifact-drive/settings').then((r) => r.scope);
+
+export async function setDriveScope(scope: DriveScope): Promise<DriveScope> {
+  const res = await authedFetch('/v1/artifact-drive/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope }),
+  });
+  if (!res.ok) {
+    let detail: string | undefined;
+    try {
+      detail = ((await res.json()) as { detail?: string }).detail;
+    } catch {
+      // not JSON
+    }
+    throw new WorkspaceError(res.status, describeStatus(res.status, detail));
+  }
+  return ((await res.json()) as { scope: DriveScope }).scope;
 }
