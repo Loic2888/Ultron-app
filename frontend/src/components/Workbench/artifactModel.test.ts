@@ -7,6 +7,8 @@ import {
   buildSrcdoc,
   artifactFromResult,
   csvTable,
+  driveLinkFor,
+  safeDriveUrl,
   exportChoices,
   filenameFromDisposition,
   isArtifactTool,
@@ -217,5 +219,45 @@ describe('export', () => {
     expect(filenameFromDisposition('attachment; filename="a.csv"', 'x')).toBe('a.csv');
     expect(filenameFromDisposition(null, 'fallback.bin')).toBe('fallback.bin');
     expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A", 'f')).toBe('f');
+  });
+});
+
+describe('links to Google Drive', () => {
+  const pub = (over: object) => ({
+    id: 'x',
+    version: 1,
+    title: 't',
+    what: 'Google Doc',
+    scope: 'private',
+    url: 'https://docs.google.com/document/d/F1/edit',
+    share_link: null,
+    at: 1,
+    ...over,
+  });
+
+  it('opens only https links on Google Docs or Drive', () => {
+    expect(safeDriveUrl('https://docs.google.com/document/d/F1/edit')).not.toBeNull();
+    expect(safeDriveUrl('https://drive.google.com/file/d/F1/view')).not.toBeNull();
+    for (const bad of ['javascript:alert(1)', 'http://docs.google.com/x', 'https://evil.com/x',
+      'https://docs.google.com.evil.com/x', 'data:text/html,x', 'not a url', null, 5]) {
+      expect(safeDriveUrl(bad)).toBeNull();
+    }
+  });
+
+  it('picks the link of the version on screen, the public one first', () => {
+    const drive = [
+      pub({ version: 1 }),
+      pub({ version: 2, url: 'https://docs.google.com/document/d/F2/edit' }),
+      pub({ version: 2, id: 'y', share_link: 'https://drive.google.com/file/d/F3/view' }),
+    ];
+    expect(driveLinkFor(drive, 1)).toEqual({
+      url: 'https://docs.google.com/document/d/F1/edit',
+      public: false,
+      what: 'Google Doc',
+    });
+    expect(driveLinkFor(drive, 2)?.public).toBe(true);
+    expect(driveLinkFor(drive, 3)).toBeNull();
+    expect(driveLinkFor(undefined, 1)).toBeNull();
+    expect(driveLinkFor([pub({ url: 'javascript:alert(1)' })], 1)).toBeNull();
   });
 });

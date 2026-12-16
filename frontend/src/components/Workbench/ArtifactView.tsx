@@ -9,6 +9,7 @@ import {
   buildSrcdoc,
   csvTable,
   exportChoices,
+  driveLinkFor,
   filenameFromDisposition,
   filterRows,
   jsonTable,
@@ -256,6 +257,7 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
   const [art, setArt] = useState<ArtifactFull | null>(null);
   const [version, setVersion] = useState<number | null>(null); // null = follow the newest
   const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -274,6 +276,8 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
   // A window that updates the artifact shows up here by itself while the newest version is followed.
   const shown = useRef(0);
   shown.current = art?.shown_version ?? 0;
+  const driveCount = useRef(0);
+  driveCount.current = art?.drive?.length ?? 0;
   useEffect(() => {
     if (version !== null) return;
     let alive = true;
@@ -281,7 +285,9 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
       listArtifacts()
         .then((list) => {
           const found = list.find((x) => x.id === artifactId);
-          if (!alive || !found || found.version <= shown.current) return;
+          if (!alive || !found) return;
+          const sameDrive = (found.drive?.length ?? 0) === driveCount.current;
+          if (found.version <= shown.current && sameDrive) return;
           return getArtifact(artifactId).then((fresh) => alive && setArt(fresh));
         })
         .catch(() => undefined);
@@ -300,6 +306,17 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
     art.type === 'sheets' ? parseSheets(art.content).map((x) => x.name) : [],
     art.type === 'json' && jsonTable(safeJson(art.content)) !== null,
   );
+  const driveLink = driveLinkFor(art.drive, art.shown_version);
+  const copyLink = () => {
+    if (!driveLink) return;
+    navigator.clipboard
+      .writeText(driveLink.url)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => setError('Could not copy the link.'));
+  };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-3 px-3 py-1.5 text-xs" style={{ borderBottom: '1px solid #000', color: 'var(--color-text-tertiary)' }}>
@@ -307,6 +324,24 @@ export default function ArtifactView({ artifactId }: { artifactId: string }) {
           {art.title}
         </span>
         <span>{art.type} · {sizeLabel(art.size)} · {whenLabel(art.updated_at)}</span>
+        {driveLink && (
+          <span className="flex items-center gap-1.5">
+            <a
+              className="metal-btn"
+              style={{ padding: '0.1rem 0.4rem' }}
+              href={driveLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={driveLink.public ? 'Anyone with this link can read it' : 'Only you can open it'}
+            >
+              Open on Drive
+            </a>
+            <button type="button" className="metal-btn" style={{ padding: '0.1rem 0.4rem' }} onClick={copyLink}>
+              {copied ? 'Copied' : 'Copy link'}
+            </button>
+            <span>{driveLink.public ? 'anyone with the link' : 'private'}</span>
+          </span>
+        )}
         <label className="flex items-center gap-1">
           Download
           <select

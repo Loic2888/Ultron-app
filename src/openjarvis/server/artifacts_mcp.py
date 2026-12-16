@@ -63,8 +63,9 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
         "yourself: the app fills it in and the owner gets an Accept / Refuse card), "
         "then, only if share is anyone_with_link, Drive share_file. Give the owner "
         "the link Drive returns. A new version is a new file and a new link. The "
-        "default is private (only the owner can open it): use anyone_with_link only "
-        "when the owner asked for a link to send to other people.",
+        "owner's setting decides who can open it when you leave share out (private "
+        "unless they changed it): pass share only when the owner asked for a link "
+        "to send to other people (anyone_with_link) or for it to stay private.",
         {
             "type": "object",
             "properties": {
@@ -146,7 +147,7 @@ def run_tool(name: str, args: dict[str, Any]) -> Any:
             made = artifact_drive.prepare(
                 str(args.get("id", "")),
                 int(version) if isinstance(version, int) and version > 0 else None,
-                str(args.get("share") or "private"),
+                str(args.get("share") or "") or None,
             )
         except artifact_drive.PublishError as exc:
             raise artifacts.ArtifactError(str(exc)) from None

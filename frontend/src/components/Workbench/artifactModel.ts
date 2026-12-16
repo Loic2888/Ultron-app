@@ -291,3 +291,48 @@ export function filenameFromDisposition(header: string | null, fallback: string)
   const plain = /filename="?([^";]+)"?/i.exec(header);
   return plain ? plain[1].trim() : fallback;
 }
+
+/** One publication of an artifact on Google Drive (kept in its meta.json by the server). */
+export interface DrivePublication {
+  id: string;
+  version: number | null;
+  title: string | null;
+  what: string | null;
+  scope: string | null;
+  url: string | null;
+  share_link: string | null;
+  at: number | null;
+}
+
+const DRIVE_HOSTS = ['docs.google.com', 'drive.google.com'];
+
+/** A link the screen may open: https, on Google Docs or Drive, nothing else (meta.json is only a file). */
+export function safeDriveUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'https:' || !DRIVE_HOSTS.includes(u.hostname)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The link to show for the version on screen: the newest publication of that
+ * version, the public link if there is one, else the owner's link.
+ */
+export function driveLinkFor(
+  drive: DrivePublication[] | undefined,
+  version: number,
+): { url: string; public: boolean; what: string } | null {
+  const mine = (drive ?? []).filter((d) => d && d.version === version);
+  for (let i = mine.length - 1; i >= 0; i--) {
+    const d = mine[i];
+    const shared = safeDriveUrl(d.share_link);
+    if (shared) return { url: shared, public: true, what: d.what ?? 'file' };
+    const own = safeDriveUrl(d.url);
+    if (own) return { url: own, public: false, what: d.what ?? 'file' };
+  }
+  return null;
+}

@@ -425,3 +425,74 @@ def test_every_code_window_carries_the_drive_hook():
             "create_file" in found[0]["matcher"] and "share_file" in found[0]["matcher"]
         )
         assert str(drive.publish_dir()) in found[0]["hooks"][0]["command"]
+
+
+# ---- PR 2: default scope, link kept with the artifact ------------------------------
+
+
+def test_the_default_scope_is_private_and_follows_the_setting():
+    assert drive.default_scope() == "private"
+    assert drive.set_default_scope("anyone_with_link") == "anyone_with_link"
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    made = drive.prepare(art)  # the window said nothing: the owner's setting rules
+    assert made["who_can_open"] == "anyone with the link"
+    assert record(made["publish"])["scope"] == "anyone_with_link"
+    # what the window asks for still wins, and a bad value is refused
+    assert drive.prepare(art, share="private")["who_can_open"] == "only you"
+    with pytest.raises(drive.PublishError):
+        drive.set_default_scope("everyone")
+    assert drive.default_scope() == "anyone_with_link"
+
+
+def test_a_broken_settings_file_means_private():
+    drive.settings_path().parent.mkdir(parents=True, exist_ok=True)
+    drive.settings_path().write_text("not json")
+    assert drive.default_scope() == "private"
+    drive.settings_path().write_text(json.dumps({"scope": "world"}))
+    assert drive.default_scope() == "private"
+
+
+def test_the_tool_of_the_window_uses_the_setting_when_share_is_left_out():
+    drive.set_default_scope("anyone_with_link")
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    out = artifacts_mcp.run_tool("artifact_publish_prepare", {"id": art})
+    assert "anyone with the link" in json.dumps(out)
+
+
+def test_the_link_is_kept_with_the_artifact_and_a_new_version_adds_a_new_one():
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    assert artifacts.read(art)["drive"] == []
+    pid = drive.prepare(art, share="anyone_with_link")["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
+    post(CREATE, {"id": "F1", "viewUrl": "https://docs.google.com/d/F1"}, **args)
+    shown = artifacts.read(art)["drive"]
+    assert len(shown) == 1 and shown[0]["url"] == "https://docs.google.com/d/F1"
+    assert shown[0]["version"] == 1 and shown[0]["share_link"] is None
+    post(SHARE, {"shareableLink": "https://drive.google.com/F1"}, fileId="F1")
+    shown = artifacts.read(art)["drive"]
+    assert len(shown) == 1 and shown[0]["share_link"] == "https://drive.google.com/F1"
+    # a new version is a new file and a new link: both stay listed
+    artifacts.update(art, "# y")
+    pid2 = drive.prepare(art, share="private")["publish"]
+    args2 = pre(CREATE, title="x", textContent=f"publish:{pid2}")["updatedInput"]
+    post(CREATE, {"id": "F2", "viewUrl": "https://docs.google.com/d/F2"}, **args2)
+    shown = artifacts.read(art)["drive"]
+    assert [e["version"] for e in shown] == [1, 2]
+    assert artifacts.read(art)["content"] == "# y"  # the content is untouched
+
+
+def test_the_remembered_links_stay_when_the_artifact_is_updated():
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    pid = drive.prepare(art)["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
+    post(CREATE, {"id": "F1", "viewUrl": "https://docs.google.com/d/F1"}, **args)
+    artifacts.update(art, "# z", title="New title")
+    assert len(artifacts.read(art)["drive"]) == 1
+
+
+def test_no_link_is_kept_when_the_id_could_not_be_read():
+    art = artifacts.create("Page", "markdown", "# x")["id"]
+    pid = drive.prepare(art)["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
+    post_text(CREATE, "created, no json here", **args)
+    assert artifacts.read(art)["drive"] == []

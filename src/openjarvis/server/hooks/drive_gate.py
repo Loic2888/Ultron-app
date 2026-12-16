@@ -20,6 +20,7 @@ Argument 1: the folder of the records (``<artifacts>/.publish``).
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -229,6 +230,50 @@ def _json_in(response: Any) -> dict:
     return {}
 
 
+ART_ID = re.compile(r"^a-[0-9a-f]{12}$")
+MAX_REMEMBERED = 20
+
+
+def remember(folder: Path, rec: dict) -> None:
+    """Keep the link with the artifact (meta.json, field "drive"), under its lock."""
+    artifact = str(rec.get("artifact") or "")
+    if not ART_ID.match(artifact) or not (rec.get("url") or rec.get("share_link")):
+        return
+    root = folder.parent
+    meta_path = root / artifact / "meta.json"
+    entry = {
+        "id": rec["id"],
+        "version": rec.get("version"),
+        "title": rec.get("title"),
+        "what": rec.get("what"),
+        "scope": rec.get("scope"),
+        "url": rec.get("url"),
+        "share_link": rec.get("share_link"),
+        "at": rec.get("created_at") or time.time(),
+    }
+    with open(root / ".lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            meta = json.loads(meta_path.read_text("utf-8"))
+            if not isinstance(meta, dict):
+                return
+            kept = [
+                e
+                for e in meta.get("drive") or []
+                if isinstance(e, dict) and e.get("id") != entry["id"]
+            ]
+            meta["drive"] = (kept + [entry])[-MAX_REMEMBERED:]
+            tmp = meta_path.with_name(f"meta.json.{os.getpid()}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                json.dump(meta, out)
+            os.replace(tmp, meta_path)
+        except (OSError, ValueError):
+            return
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def post(folder: Path, name: str, args: dict, response: Any) -> None:
     data = _json_in(response)
     if name.endswith("create_file"):
@@ -244,12 +289,14 @@ def post(folder: Path, name: str, args: dict, response: Any) -> None:
                     else:
                         rec["file_id_unknown"] = True  # see pre_share
                     save(folder, rec)
+                    remember(folder, rec)
     elif name.endswith("share_file"):
         rec = by_file_id(folder, str(args.get("fileId") or ""))
         if rec and data.get("shareableLink"):
             rec["state"] = "shared"
             rec["share_link"] = data["shareableLink"]
             save(folder, rec)
+            remember(folder, rec)
 
 
 def main() -> int:

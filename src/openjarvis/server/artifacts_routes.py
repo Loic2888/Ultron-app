@@ -11,7 +11,7 @@ try:
 except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for artifact routes")
 
-from openjarvis.server import artifacts, journal
+from openjarvis.server import artifact_drive, artifacts, journal
 from openjarvis.server.workspace_routes import guard
 
 
@@ -27,6 +27,10 @@ class UpdateBody(BaseModel):
     title: Optional[str] = None
 
 
+class DriveScopeBody(BaseModel):
+    scope: str
+
+
 def _bad(exc: artifacts.ArtifactError) -> HTTPException:
     missing = any(
         text in str(exc)
@@ -37,6 +41,23 @@ def _bad(exc: artifacts.ArtifactError) -> HTTPException:
 
 def create_artifacts_router() -> APIRouter:
     router = APIRouter(tags=["artifacts"])
+
+    @router.get("/v1/artifact-drive/settings")
+    async def get_drive_settings(request: Request) -> dict[str, Any]:
+        guard(request)
+        return {"scope": artifact_drive.default_scope()}
+
+    @router.put("/v1/artifact-drive/settings")
+    async def put_drive_settings(
+        request: Request, body: DriveScopeBody
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            scope = artifact_drive.set_default_scope(body.scope)
+        except artifact_drive.PublishError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        journal.log("artifacts", f"Portée par défaut sur Drive : {scope}")
+        return {"scope": scope}
 
     @router.get("/v1/artifacts")
     async def list_artifacts(request: Request) -> dict[str, Any]:

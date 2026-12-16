@@ -165,12 +165,40 @@ def _json_is_table(content: str) -> bool:
     )
 
 
+def settings_path() -> Path:
+    return artifacts.config_dir() / "artifact_drive.json"
+
+
+def default_scope() -> str:
+    """Who can open a published file when the window does not say: set in Settings."""
+    try:
+        data = json.loads(settings_path().read_text("utf-8"))
+    except (OSError, ValueError):
+        return "private"
+    scope = data.get("scope") if isinstance(data, dict) else None
+    return scope if scope in SCOPES else "private"
+
+
+def set_default_scope(scope: str) -> str:
+    if scope not in SCOPES:
+        raise PublishError(f"scope must be one of: {', '.join(SCOPES)}.")
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"scope": scope}, handle)
+    os.replace(tmp, path)
+    return scope
+
+
 def prepare(
-    artifact_id: str, version: Optional[int] = None, share: str = "private"
+    artifact_id: str, version: Optional[int] = None, share: Optional[str] = None
 ) -> dict[str, Any]:
     """Check, convert and freeze one version; return what the window must call."""
     from openjarvis.server import integrations
 
+    share = share or default_scope()
     if share not in SCOPES:
         raise PublishError(f"share must be one of: {', '.join(SCOPES)}.")
     try:

@@ -1,6 +1,7 @@
 import { Loader2, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 
+import { ArtifactDriveSettingsCard } from '../components/Workbench/ArtifactDriveSettingsCard';
 import { BrowserSettingsCard } from '../components/Workbench/BrowserSettingsCard';
 import { ClaudeAccountCard } from '../components/Workbench/ClaudeAccountCard';
 import {
@@ -123,6 +124,8 @@ export function SettingsPage() {
         </Card>
 
         <BrowserSettingsCard />
+
+        <ArtifactDriveSettingsCard />
 
         <Card title="Data on this machine">
           <Row label="Journal" value={info?.journal_dir ?? '…'} />
