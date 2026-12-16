@@ -223,6 +223,7 @@ def test_protocol_basics():
         "artifact_update",
         "artifact_list",
         "artifact_read",
+        "artifact_publish_prepare",
     }
     assert artifacts_mcp.handle({"jsonrpc": "2.0", "method": "notifications/x"}) is None
     unknown = artifacts_mcp.handle(
@@ -368,7 +369,7 @@ def test_routes_need_the_gates():
     )
 
 
-def test_only_the_five_tools_skip_the_approval_card():
+def test_only_the_six_tools_skip_the_approval_card():
     allowed = {artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS}
     assert allowed == {
         "mcp__artifacts__artifact_create",
@@ -376,4 +377,5 @@ def test_only_the_five_tools_skip_the_approval_card():
         "mcp__artifacts__artifact_update",
         "mcp__artifacts__artifact_list",
         "mcp__artifacts__artifact_read",
+        "mcp__artifacts__artifact_publish_prepare",
     }

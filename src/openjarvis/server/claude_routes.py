@@ -51,6 +51,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
 
 from openjarvis.server import (
     agent_chat,
+    artifact_drive,
     artifacts_mcp,
     browser_mcp,
     custom_rules,
@@ -232,6 +233,13 @@ def pr_gate_settings() -> dict[str, Any]:
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
                 entry("browser_gate.py", "mcp__playwright__.*"),
+                # What goes to the owner's Drive for an artifact is what the server
+                # froze and checked (see `artifact_drive.py`), behind a card.
+                entry(
+                    "drive_gate.py",
+                    "mcp__claude_ai_Google_Drive__(create_file|share_file)",
+                    args=(str(artifact_drive.publish_dir()),),
+                ),
                 # A skill that exists is never changed without Accept / Refuse, in any
                 # permission mode (`claude` would let some modes edit it alone).
                 entry(
@@ -240,7 +248,14 @@ def pr_gate_settings() -> dict[str, Any]:
                     args=(str(memory_skills.skills_root()),),
                 ),
             ],
-            "PostToolUse": [entry(limits)],
+            "PostToolUse": [
+                entry(limits),
+                entry(
+                    "drive_gate.py",
+                    "mcp__claude_ai_Google_Drive__(create_file|share_file)",
+                    args=(str(artifact_drive.publish_dir()),),
+                ),
+            ],
             "SubagentStart": [
                 entry(limits),
                 entry("general_rules.py", args=rules, optional=True),

@@ -54,6 +54,30 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
             "required": ["title", "path"],
         },
     ),
+    "artifact_publish_prepare": (
+        "Get an artifact ready to go on the owner's Google Drive, and get the link "
+        "back. It checks the artifact (no secret, not too big, Drive connector on), "
+        "turns it into what Drive makes a Google Sheet (tables), a Google Doc (pages, "
+        "markdown) or a JSON file, and returns the exact calls to make: Drive "
+        "create_file with the placeholder it gives (never write the content "
+        "yourself: the app fills it in and the owner gets an Accept / Refuse card), "
+        "then, only if share is anyone_with_link, Drive share_file. Give the owner "
+        "the link Drive returns. A new version is a new file and a new link. The "
+        "default is private (only the owner can open it): use anyone_with_link only "
+        "when the owner asked for a link to send to other people.",
+        {
+            "type": "object",
+            "properties": {
+                "id": _ID,
+                "version": {"type": "integer", "description": "Default: the newest."},
+                "share": {
+                    "type": "string",
+                    "enum": ["private", "anyone_with_link"],
+                },
+            },
+            "required": ["id"],
+        },
+    ),
     "artifact_update": (
         "Replace the content of an artifact (a new version is kept; the title "
         "can change too).",
@@ -112,6 +136,23 @@ def run_tool(name: str, args: dict[str, Any]) -> Any:
         )
         journal.log(
             "artifacts", f"Artefact importé : {made['title']}", repo=made.get("repo")
+        )
+        return made
+    if name == "artifact_publish_prepare":
+        from openjarvis.server import artifact_drive
+
+        version = args.get("version")
+        try:
+            made = artifact_drive.prepare(
+                str(args.get("id", "")),
+                int(version) if isinstance(version, int) and version > 0 else None,
+                str(args.get("share") or "private"),
+            )
+        except artifact_drive.PublishError as exc:
+            raise artifacts.ArtifactError(str(exc)) from None
+        journal.log(
+            "artifacts",
+            f"Publication Drive préparée : {args.get('id')} ({made['who_can_open']})",
         )
         return made
     if name == "artifact_update":

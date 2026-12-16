@@ -369,7 +369,7 @@ reste **sur la machine** : `~/.openjarvis/artifacts/<id>/` (`meta.json` + `v1.ht
 modification, les 20 dernières gardées). Types `html`, `markdown`, `csv`, `json` (json validé) ; 2 Mo par
 version, 200 artefacts, identifiants `a-<12 hex>` (pas de `..`), titre nettoyé ; le journal note le titre,
 jamais le contenu (catégorie `artifacts`). Routes `GET/POST /v1/artifacts`, `GET/PUT /v1/artifacts/{id}`
-(mêmes barrières que les fichiers). Les **5 outils exacts** `mcp__artifacts__artifact_*` (create, update, list, read, import) sont acceptés sans
+(mêmes barrières que les fichiers). Les **6 outils exacts** `mcp__artifacts__artifact_*` (create, update, list, read, import, publish_prepare ; ce dernier ne fait que figer un contenu en local, la carte est sur `create_file`) sont acceptés sans
 carte (`decide()`, comparaison au nom complet) : ils n'écrivent que dans ce dossier, sous un verrou
 `flock` (plusieurs fenêtres peuvent écrire en même temps sans perdre de version). Pas le chat Jarvis.
 Vérifié avec un vrai `claude` (haiku : création et liste). **Affichage** (#82, `ArtifactsPanel.tsx`,
@@ -418,6 +418,24 @@ clé privée ou une URL avec identifiants (détecteur `phone_bridge.scrub`) → 
 caractères → refusé (« exportez et déposez à la main ») ; un tableau dont une colonne s'appelle mot de passe / password / secret / token / api key et contient des valeurs est refusé ; un tableau part en CSV (une feuille) ; **la carte montre le hash du texte et il est comparé à l'exécution** : un fichier réécrit entre la carte et l'envoi est refusé ; le partage est journalisé (titre, version, jamais le contenu). Pas de
 bouton de partage dans l'écran (c'est Ultron qui le fait). **Pas essayé avec le vrai Drive** : rien n'a été
 envoyé hors de la machine pendant les essais.
+
+**Publier un artefact sur le Drive de Loïc** (#89, `server/artifact_drive.py`, `hooks/drive_gate.py`, outil de fenêtre
+`artifact_publish_prepare`) : la fenêtre a le connecteur Google Drive ; la règle est **imposée en code** par un hook
+`PreToolUse` + `PostToolUse` sur `create_file` / `share_file` (toutes les fenêtres `code`). (1) `artifact_publish_prepare(id,
+version, share)` vérifie (secrets, colonnes de mots de passe, 400 Ko, connecteur Drive actif), **convertit** (tableaux `sheets` /
+`csv` / `json` liste → `.xlsx` en base64 que Drive transforme en **Google Sheet avec ses onglets nommés** ; markdown → HTML par
+`markdown_it` (HTML brut échappé) → **Google Doc** mis en forme ; html → Doc (perd style et scripts : Drive n'héberge pas de page
+web) ; json objet → fichier JSON) et **gèle** le contenu exact dans `~/.openjarvis/artifacts/.publish/<id>.json` (0600, valable 10 min)
+sans le renvoyer à la fenêtre ; (2) la fenêtre appelle `create_file` avec `publish:<id>` à la place du contenu : le hook **remplace
+titre, contenu, type et conversion par ce qui est gelé** (`updatedInput`, vérifié avec un vrai `claude`), ajoute une propriété
+d'application `jarvis_publish` et montre la carte Accepter/Refuser (titre, type obtenu, taille, sha256, qui pourra ouvrir, début du
+texte) ; id inconnu, périmé, déjà utilisé ou contenu altéré = refusé ; (3) `share_file` sur ce fichier : seulement « toute personne
+ayant le lien, lecteur » et seulement si c'était demandé, avec **sa propre carte** ; tout autre partage de ce fichier est refusé ;
+le hook `PostToolUse` note l'identifiant et les liens dans l'enregistrement. **Privé par défaut.** Une nouvelle version = **un nouveau
+fichier et un nouveau lien** (le connecteur ne sait pas changer le contenu d'un fichier). Le reste des outils Drive n'est pas
+touché. Essayé avec le vrai Drive (contenus inoffensifs, corbeille ensuite) et, de bout en bout, avec un vrai `claude` (haiku) et un
+faux connecteur : deux cartes, contenu exact, lien rendu. Pas encore fait (PR 2) : réglage de portée dans Settings, lien gardé dans
+`meta.json` et boutons dans l'écran, dossier dédié sur Drive. Pas essayé : l'envoi par une fenêtre de l'app avec le vrai connecteur.
 
 **Messages vocaux Telegram** (`phone_bridge.py`, `_on_voice`) : le vocal est
 téléchargé, transcrit **en local** par faster-whisper (modèle `base`, CPU, changeable
