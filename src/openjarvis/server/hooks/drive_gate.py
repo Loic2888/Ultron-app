@@ -12,6 +12,9 @@ Rules, imposed in code whatever the permission mode:
   (a person, a writer role, a file prepared as private) is refused;
 * after ``create_file`` / ``share_file`` (PostToolUse) the record learns the file id
   and the links, so the app can show them;
+* ``create_file`` titled ``publish-folder:<id>``: makes the folder "Jarvis artefacts"
+  (once, behind a card; the name, type and nothing else come from here), and its id
+  is kept in ``artifact_drive.json``; published files are then made inside it;
 * any other use of the Drive tools is left to the normal rules of the window.
 
 Standalone on purpose (standard library only): it starts for every Drive call.
@@ -32,6 +35,10 @@ from typing import Any, Optional
 
 PREFIX = "mcp__claude_ai_Google_Drive__"
 PLACEHOLDER = re.compile(r"^publish:([0-9a-f]{16})$")
+FOLDER_PLACEHOLDER = re.compile(r"^publish-folder:([0-9a-f]{16})$")
+FOLDER_NAME = "Jarvis artefacts"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+FOLDER_ID = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
 PID = re.compile(r"^[0-9a-f]{16}$")
 CONTENT_FIELDS = ("textContent", "base64Content", "content")
 
@@ -106,7 +113,65 @@ def _card(rec: dict) -> str:
     )
 
 
+def _settings_file(folder: Path) -> Path:
+    return folder.parent.parent / "artifact_drive.json"  # <config>/artifact_drive.json
+
+
+def _read_settings(folder: Path) -> dict:
+    try:
+        data = json.loads(_settings_file(folder).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _folder_id(folder: Path) -> Optional[str]:
+    value = _read_settings(folder).get("folder_id")
+    return value if isinstance(value, str) and FOLDER_ID.match(value) else None
+
+
+def _save_folder_id(folder: Path, file_id: str) -> None:
+    path = _settings_file(folder)
+    data = _read_settings(folder)
+    data["folder_id"] = file_id
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.replace(tmp, path)
+
+
+def pre_folder(folder: Path, args: dict) -> dict:
+    found = FOLDER_PLACEHOLDER.match(str(args.get("title") or "").strip())
+    rec = load(folder, found.group(1)) if found else None
+    if rec is None or rec.get("state") != "prepared":
+        return _answer(
+            "deny", "Unknown or used publication: call artifact_publish_prepare again."
+        )
+    if time.time() > float(rec.get("expires", 0)):
+        return _answer(
+            "deny", "This publication expired: call artifact_publish_prepare again."
+        )
+    if not rec.get("needs_folder") or _folder_id(folder):
+        return _answer(
+            "deny", "The folder already exists: go on with the publication itself."
+        )
+    new = {
+        "title": FOLDER_NAME,
+        "contentMimeType": FOLDER_MIME,
+        "addAppProperties": [{"name": "jarvis_folder", "value": rec["id"]}],
+    }
+    return _answer(
+        "ask",
+        f"Make the folder “{FOLDER_NAME}” in your Google Drive (once). Only you can "
+        "open it. The artifacts you publish are kept in it.",
+        new,
+    )
+
+
 def pre_create(folder: Path, args: dict) -> Optional[dict]:
+    if FOLDER_PLACEHOLDER.match(str(args.get("title") or "").strip()):
+        return pre_folder(folder, args)
     placeholder = None
     for field in CONTENT_FIELDS:
         value = args.get(field)
@@ -134,11 +199,20 @@ def pre_create(folder: Path, args: dict) -> Optional[dict]:
         frozen = b""
     if hashlib.sha256(frozen).hexdigest() != rec.get("sha256"):
         return _answer("deny", "The frozen content does not match its hash: refused.")
+    parent = _folder_id(folder)
+    if rec.get("needs_folder") and not parent:
+        return _answer(
+            "deny",
+            f"The folder “{FOLDER_NAME}” is not made yet: do the first call of "
+            "`next` (the folder) first.",
+        )
     new = {
         k: v
         for k, v in args.items()
         if k not in CONTENT_FIELDS + ("title", "contentMimeType", "parentId")
     }
+    if parent:
+        new["parentId"] = parent
     new["title"] = rec["title"]
     new["contentMimeType"] = rec["mime"]
     new["base64Content" if rec["kind"] == "base64" else "textContent"] = rec["payload"]
@@ -278,6 +352,13 @@ def post(folder: Path, name: str, args: dict, response: Any) -> None:
     data = _json_in(response)
     if name.endswith("create_file"):
         for prop in args.get("addAppProperties") or []:
+            if isinstance(prop, dict) and prop.get("name") == "jarvis_folder":
+                rec = load(folder, str(prop.get("value")))
+                new_id = str(data.get("id") or "")
+                if rec and FOLDER_ID.match(new_id):
+                    _save_folder_id(folder, new_id)
+                    rec["needs_folder"] = False
+                    save(folder, rec)
             if isinstance(prop, dict) and prop.get("name") == "jarvis_publish":
                 rec = load(folder, str(prop.get("value")))
                 if rec:

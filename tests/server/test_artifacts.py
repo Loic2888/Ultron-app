@@ -350,9 +350,8 @@ def test_routes_create_list_read_update():
 
 def test_routes_drive_scope_setting():
     c, h = _client()
-    assert c.get("/v1/artifact-drive/settings", headers=h).json() == {
-        "scope": "private"
-    }
+    first = c.get("/v1/artifact-drive/settings", headers=h).json()
+    assert first["scope"] == "private" and first["folder"] is False
     put = c.put(
         "/v1/artifact-drive/settings", json={"scope": "anyone_with_link"}, headers=h
     )
@@ -368,6 +367,18 @@ def test_routes_drive_scope_setting():
         c2.put("/v1/artifact-drive/settings", json={"scope": "private"}).status_code
         == 403
     )
+
+
+def test_routes_forget_the_drive_folder():
+    from openjarvis.server import artifact_drive
+
+    artifact_drive._write_settings({"folder_id": "AFolderIdAFolderId"})
+    c, h = _client()
+    assert c.get("/v1/artifact-drive/settings", headers=h).json()["folder"] is True
+    assert c.delete("/v1/artifact-drive/folder", headers=h).json() == {"folder": False}
+    assert c.get("/v1/artifact-drive/settings", headers=h).json()["folder"] is False
+    c2, _ = _client()
+    assert c2.delete("/v1/artifact-drive/folder").status_code == 403
 
 
 def test_routes_report_refusals_and_missing_things():

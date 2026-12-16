@@ -76,8 +76,18 @@ export async function downloadArtifact(
 
 export type DriveScope = 'private' | 'anyone_with_link';
 
-export const getDriveScope = () =>
-  getJson<{ scope: DriveScope }>('/v1/artifact-drive/settings').then((r) => r.scope);
+export interface DriveSettings {
+  scope: DriveScope;
+  folder: boolean;
+  folder_name: string;
+}
+
+export const getDriveSettings = () => getJson<DriveSettings>('/v1/artifact-drive/settings');
+
+export async function forgetDriveFolder(): Promise<void> {
+  const res = await authedFetch('/v1/artifact-drive/folder', { method: 'DELETE' });
+  if (!res.ok) throw new WorkspaceError(res.status, describeStatus(res.status));
+}
 
 export async function setDriveScope(scope: DriveScope): Promise<DriveScope> {
   const res = await authedFetch('/v1/artifact-drive/settings', {

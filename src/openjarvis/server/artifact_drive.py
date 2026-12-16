@@ -38,6 +38,9 @@ TTL_SECONDS = 600
 MAX_PAYLOAD = 400_000  # bytes of what is sent (text, or the .xlsx before base64)
 PREVIEW_CHARS = 400
 SCOPES = ("private", "anyone_with_link")
+FOLDER_NAME = "Jarvis artefacts"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+FOLDER_ID = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
 PLACEHOLDER = re.compile(r"^publish:([0-9a-f]{16})$")
 PID = re.compile(r"^[0-9a-f]{16}$")
 
@@ -169,27 +172,48 @@ def settings_path() -> Path:
     return artifacts.config_dir() / "artifact_drive.json"
 
 
-def default_scope() -> str:
-    """Who can open a published file when the window does not say: set in Settings."""
+def _settings() -> dict[str, Any]:
     try:
         data = json.loads(settings_path().read_text("utf-8"))
     except (OSError, ValueError):
-        return "private"
-    scope = data.get("scope") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_settings(data: dict[str, Any]) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.replace(tmp, path)
+
+
+def default_scope() -> str:
+    """Who can open a published file when the window does not say: set in Settings."""
+    scope = _settings().get("scope")
     return scope if scope in SCOPES else "private"
 
 
 def set_default_scope(scope: str) -> str:
     if scope not in SCOPES:
         raise PublishError(f"scope must be one of: {', '.join(SCOPES)}.")
-    path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"scope": scope}, handle)
-    os.replace(tmp, path)
+    _write_settings({**_settings(), "scope": scope})
     return scope
+
+
+def folder_id() -> Optional[str]:
+    """The Drive folder made for the published artifacts, once it exists."""
+    value = _settings().get("folder_id")
+    return value if isinstance(value, str) and FOLDER_ID.match(value) else None
+
+
+def forget_folder() -> None:
+    """Stop using that folder (the next publication makes a new one). Drive keeps it."""
+    data = _settings()
+    data.pop("folder_id", None)
+    _write_settings(data)
 
 
 def prepare(
@@ -236,6 +260,7 @@ def prepare(
         "what": made["what"],
         "scope": share,
         "preview": made["preview"][:PREVIEW_CHARS],
+        "needs_folder": folder_id() is None,
         "state": "prepared",
         "created": now,
         "expires": now + TTL_SECONDS,
@@ -250,7 +275,16 @@ def prepare(
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(rec, handle, ensure_ascii=False)
     field = "base64Content" if made["kind"] == "base64" else "textContent"
-    steps: list[dict[str, Any]] = [
+    steps: list[dict[str, Any]] = []
+    if rec["needs_folder"]:
+        steps.append(
+            {
+                "tool": DRIVE_PREFIX + "create_file",
+                "arguments": {"title": f"publish-folder:{pid}"},
+                "why": f"makes the folder “{FOLDER_NAME}” (once, behind a card)",
+            }
+        )
+    steps += [
         {
             "tool": DRIVE_PREFIX + "create_file",
             "arguments": {"title": rec["title"], field: f"publish:{pid}"},
