@@ -602,3 +602,45 @@ def test_forgetting_the_folder_keeps_the_scope():
     assert drive.folder_id() == FOLDER
     drive.forget_folder()
     assert drive.folder_id() is None and drive.default_scope() == "anyone_with_link"
+
+
+# ---- the app's own properties cannot be set by a window ------------------------------
+
+
+def test_a_plain_create_file_cannot_carry_the_apps_properties():
+    pid = prepared_without_folder()["publish"]
+    for name in ("jarvis_folder", "jarvis_publish"):
+        out = pre(
+            CREATE,
+            title="Anything",
+            textContent="hello",
+            addAppProperties=[{"name": name, "value": pid}],
+        )
+        assert out["permissionDecision"] == "deny", name
+    # an ordinary property, or none, is still left to the normal rules
+    assert pre(CREATE, title="x", addAppProperties=[{"name": "tag"}]) is None
+    assert pre(CREATE, title="x", textContent="y") is None
+    # a capital letter in the reserved title does not open a way round
+    out = pre(
+        CREATE,
+        title=f"PUBLISH-FOLDER:{pid}",
+        addAppProperties=[{"name": "jarvis_folder", "value": pid}],
+    )
+    assert out["permissionDecision"] == "deny"
+
+
+def test_a_forged_answer_cannot_replace_the_folder_or_a_used_record():
+    pid = prepared_without_folder()["publish"]
+    forged = [{"name": "jarvis_folder", "value": pid}]
+    # the folder step of this publication is still waiting: its answer is taken
+    post(CREATE, {"id": "RealFolderId12345"}, title="x", addAppProperties=forged)
+    assert drive.folder_id() == "RealFolderId12345"
+    # then the same trick cannot move it
+    post(CREATE, {"id": "AttackerFolder12345"}, title="x", addAppProperties=forged)
+    assert drive.folder_id() == "RealFolderId12345"
+    # a record that already made its file does not learn another id
+    pid2 = drive.prepare(artifacts.create("P", "markdown", "# x")["id"])["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid2}")["updatedInput"]
+    post(CREATE, {"id": "FILE1", "viewUrl": "https://docs.google.com/d/F1"}, **args)
+    post(CREATE, {"id": "FILE-EVIL", "viewUrl": "https://docs.google.com/d/E"}, **args)
+    assert record(pid2)["file_id"] == "FILE1"
