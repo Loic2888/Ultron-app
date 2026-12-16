@@ -141,6 +141,20 @@ def _save_folder_id(folder: Path, file_id: str) -> None:
     os.replace(tmp, path)
 
 
+RESERVED_PROPERTIES = ("jarvis_publish", "jarvis_folder")
+
+
+def _reserved_property(args: dict) -> bool:
+    """A call that carries a property only the app may set (the file would be
+    mistaken for one of its own by the PostToolUse below)."""
+    props = args.get("addAppProperties")
+    if not isinstance(props, list):
+        return False
+    return any(
+        isinstance(p, dict) and p.get("name") in RESERVED_PROPERTIES for p in props
+    )
+
+
 def pre_folder(folder: Path, args: dict) -> dict:
     found = FOLDER_PLACEHOLDER.match(str(args.get("title") or "").strip())
     rec = load(folder, found.group(1)) if found else None
@@ -179,6 +193,12 @@ def pre_create(folder: Path, args: dict) -> Optional[dict]:
             placeholder = value.strip()
             break
     if placeholder is None:
+        if _reserved_property(args):
+            return _answer(
+                "deny",
+                "The properties jarvis_publish and jarvis_folder belong to the app: "
+                "publish through artifact_publish_prepare.",
+            )
         return None  # not a publication of an artifact
     found = PLACEHOLDER.match(placeholder)
     rec = load(folder, found.group(1)) if found else None
@@ -355,13 +375,20 @@ def post(folder: Path, name: str, args: dict, response: Any) -> None:
             if isinstance(prop, dict) and prop.get("name") == "jarvis_folder":
                 rec = load(folder, str(prop.get("value")))
                 new_id = str(data.get("id") or "")
-                if rec and FOLDER_ID.match(new_id):
+                # only the folder step that was asked for, and only once
+                if (
+                    rec
+                    and rec.get("state") == "prepared"
+                    and rec.get("needs_folder")
+                    and not _folder_id(folder)
+                    and FOLDER_ID.match(new_id)
+                ):
                     _save_folder_id(folder, new_id)
                     rec["needs_folder"] = False
                     save(folder, rec)
             if isinstance(prop, dict) and prop.get("name") == "jarvis_publish":
                 rec = load(folder, str(prop.get("value")))
-                if rec:
+                if rec and rec.get("state") == "prepared":
                     rec["state"] = "created"
                     rec["created_at"] = time.time()
                     if data.get("id"):
