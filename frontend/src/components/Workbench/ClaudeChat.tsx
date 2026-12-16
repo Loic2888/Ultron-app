@@ -556,6 +556,15 @@ function ApprovalCard({
           {approval.description}
         </div>
       )}
+      {approval.reason && (
+        <pre
+          className="mb-2 max-h-48 overflow-auto whitespace-pre-wrap rounded px-2 py-1 text-[11px]"
+          style={{ background: '#0b0d10', color: 'var(--color-text)', border: '1px solid var(--color-accent)' }}
+          aria-label="Why this is asked"
+        >
+          {approval.reason}
+        </pre>
+      )}
       {summary && (
         <pre
           className="mb-2 max-h-40 overflow-auto whitespace-pre-wrap rounded px-2 py-1 font-mono text-[11px]"

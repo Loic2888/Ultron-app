@@ -220,6 +220,19 @@ describe('approvals', () => {
   const ask = (id: string) =>
     ev({ type: 'jarvis', kind: 'approval', request_id: id, tool_name: 'Bash', display_name: 'Bash', input: { command: 'rm x' } });
 
+  it('keeps the reason given with the request, and none when it is missing', () => {
+    const withReason = reduceEvent(
+      emptyChat(),
+      ev({ type: 'jarvis', kind: 'approval', request_id: 'r9', tool_name: 'mcp__x__create_file', reason: 'Publish “Plan”\nOnly you.' }),
+    );
+    expect(withReason.approvals[0].reason).toBe('Publish “Plan”\nOnly you.');
+    const without = reduceEvent(
+      emptyChat(),
+      ev({ type: 'jarvis', kind: 'approval', request_id: 'r8', tool_name: 'Bash' }),
+    );
+    expect(without.approvals[0].reason).toBeNull();
+  });
+
   it('adds, dedupes and removes approvals', () => {
     let m = reduceEvent(emptyChat(), ask('r1'));
     m = reduceEvent(m, ask('r1'));

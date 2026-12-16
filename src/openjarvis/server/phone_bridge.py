@@ -1653,7 +1653,13 @@ class PhoneBridge:
             )
             return
         detail = scrub(
-            phone_approvals.describe(tool, event.get("input"), window.cwd),
+            phone_approvals.describe(
+                tool,
+                event.get("input"),
+                window.cwd,
+                event.get("reason"),
+                event.get("reason_hook") is True,
+            ),
             (self.cfg.token,),
         )
         token = secrets.token_hex(4)
