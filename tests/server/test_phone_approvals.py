@@ -38,8 +38,13 @@ class AskingWindow(FakeWindow):
         self.answers: list[tuple[str, bool, str]] = []
         self.rules = rules or custom_rules.CustomRules()
 
-    async def ask(self, rid, tool, tool_input):
-        item = {"request_id": rid, "tool_name": tool, "input": tool_input}
+    async def ask(self, rid, tool, tool_input, reason=None):
+        item = {
+            "request_id": rid,
+            "tool_name": tool,
+            "input": tool_input,
+            "reason": reason,
+        }
         self.pending[rid] = item
         await self.push({"type": "jarvis", "kind": "approval", **item})
 
@@ -169,6 +174,31 @@ class TestRisk:
         assert "npm run build -- --mode prod" in text
 
 
+class TestReasonOnTheCard:
+    big = {"title": "Plan", "base64Content": "QUJD" * 400, "contentMimeType": "x"}
+
+    def test_a_connector_tool_shows_its_reason_not_the_raw_arguments(self):
+        tool = "mcp__claude_ai_Google_Drive__create_file"
+        text = pa.describe(tool, self.big, REPO, "Publish “Plan” (v1)\nOnly you.")
+        assert text == "Publish “Plan” (v1)\nOnly you."
+        assert "QUJD" not in text
+
+    def test_without_a_reason_it_falls_back_to_the_arguments(self):
+        tool = "mcp__claude_ai_Google_Drive__create_file"
+        for reason in (None, "", "   ", 5):
+            text = pa.describe(tool, {"title": "Plan"}, REPO, reason)
+            assert tool in text and '"title": "Plan"' in text
+
+    def test_other_tools_keep_their_own_description(self):
+        text = pa.describe("Bash", {"command": "ls"}, REPO, "some reason")
+        assert text.startswith("Run:") and "some reason" not in text
+
+    def test_a_long_reason_is_clipped(self):
+        tool = "mcp__x__send"
+        text = pa.describe(tool, {}, REPO, "y" * 5000)
+        assert len(text) <= pa.MAX_REASON_CHARS + 2
+
+
 # ---- cards on the fake Telegram ---------------------------------------------------
 
 
@@ -199,6 +229,26 @@ class TestWindowCards:
             assert len(win.answers) == 1
             answers = [p["text"] for m, p in fake.calls if m == "answerCallbackQuery"]
             assert answers[-1] == "This request is no longer open."
+            await close(bridge)
+
+        asyncio.run(go())
+
+    def test_a_publication_card_shows_what_is_published(self):
+        async def go():
+            bridge, fake = make()
+            win = AskingWindow()
+            await followed(bridge, win)
+            await win.ask(
+                "r1",
+                "mcp__claude_ai_Google_Drive__create_file",
+                {"title": "x", "base64Content": "QUJD" * 500},
+                "Publish “Plan” (v1) on your Google Drive.\nBecomes: Google Doc.",
+            )
+            await settle(bridge, fake, lambda: cards(fake))
+            text = cards(fake)[0]["text"]
+            assert "Publish “Plan” (v1)" in text and "Becomes: Google Doc" in text
+            assert "QUJD" not in text
+            assert "confirm " in text  # still typed, never one tap
             await close(bridge)
 
         asyncio.run(go())

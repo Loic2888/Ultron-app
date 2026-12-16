@@ -31,6 +31,8 @@ export interface PendingApproval {
   display_name?: string | null;
   description?: string | null;
   input?: Record<string, unknown> | null;
+  /** Why `claude` asks: for a hook, the card text it wrote (what is sent, who can open it). */
+  reason?: string | null;
 }
 
 export interface SessionSummary {

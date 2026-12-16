@@ -235,6 +235,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
           display_name: str(event.display_name),
           description: str(event.description),
           input: isObj(event.input) ? event.input : null,
+          reason: typeof event.reason === 'string' && event.reason ? event.reason : null,
         };
         if (m.approvals.some((a) => a.request_id === approval.request_id)) return m;
         return { ...m, approvals: [...m.approvals, approval] };

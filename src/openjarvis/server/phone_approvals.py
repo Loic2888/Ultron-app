@@ -189,10 +189,20 @@ def _clip(text: str, size: int) -> str:
     return text if len(text) <= size else text[:size].rstrip() + " …"
 
 
-def describe(tool: Any, tool_input: Any, cwd: str) -> str:
-    """What will happen, for the card: the file and the change, or the command."""
+MAX_REASON_CHARS = 1500
+
+
+def describe(tool: Any, tool_input: Any, cwd: str, reason: Any = None) -> str:
+    """What will happen, for the card: the file and the change, or the command.
+
+    For a tool of a connector (``mcp__…``) the reason given with the request is
+    what tells the owner what is about to happen (title, size, who can open it):
+    the raw arguments can be a base64 file that hides everything else.
+    """
     name = str(tool or "?")
     given = tool_input if isinstance(tool_input, dict) else {}
+    if name.startswith("mcp__") and isinstance(reason, str) and reason.strip():
+        return _clip(reason, MAX_REASON_CHARS)
     path = given.get("file_path") or given.get("notebook_path")
     shown = ""
     if isinstance(path, str) and path:

@@ -75,7 +75,9 @@ for line in sys.stdin:
     elif "tool" in text:
         out({{"type": "control_request", "request_id": "r1", "request": {{
             "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
-            "input": {{"command": "echo hi"}}, "description": "say hi"}}}})
+            "input": {{"command": "echo hi"}}, "description": "say hi",
+            "decision_reason": "Publish the file X (only you can open it)",
+            "decision_reason_type": "hook"}}}})
         reply = json.loads(sys.stdin.readline())
         resp = reply["response"]["response"]
         out({{"type": "assistant", "message": {{"role": "assistant", "content": [
@@ -639,8 +641,11 @@ class TestApprovals:
         sid, ask = self._ask(a, home)
         assert ask["tool_name"] == "Bash"
         assert ask["input"] == {"command": "echo hi"}
+        # the reason `claude` gives (for a hook: its card text) reaches the screen
+        assert ask["reason"] == "Publish the file X (only you can open it)"
         pending = a.call("GET", f"/v1/claude/sessions/{sid}").json()["pending"]
         assert [p["request_id"] for p in pending] == ["r1"]
+        assert pending[0]["reason"].startswith("Publish the file X")
 
     def test_accept_lets_the_tool_run(self, home, fake_claude, api):
         a = api()
@@ -1088,3 +1093,14 @@ def test_claude_env_adds_the_usual_user_bin_folders(tmp_path, monkeypatch):
     env = cr.claude_env({"PATH": "/usr/bin"})
     assert str(tmp_path / ".npm-global" / "bin") in env["PATH"].split(":")
     assert env["PATH"].split(":")[0] == "/usr/bin"
+
+
+def test_the_reason_of_a_request_is_clipped_and_ignored_when_not_text():
+    from openjarvis.server import claude_routes as cr
+
+    assert cr._reason_of(None) is None
+    assert cr._reason_of("   ") is None
+    assert cr._reason_of({"a": 1}) is None
+    assert cr._reason_of(" why ") == "why"
+    long = cr._reason_of("x" * 5000)
+    assert long is not None and len(long) <= cr.MAX_REASON + 2 and long.endswith("…")
