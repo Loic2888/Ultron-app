@@ -321,6 +321,48 @@ def test_after_the_file_is_created_the_record_learns_its_id_and_link():
     )
 
 
+def post_text(tool, text, **args):
+    return run_hook(
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": args,
+            "tool_response": [{"type": "text", "text": text}],
+        }
+    )
+
+
+def test_the_id_is_found_even_when_the_answer_has_text_around_the_json():
+    pid = drive.prepare(artifacts.create("Page", "markdown", "# x")["id"])["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
+    post_text(CREATE, 'Created file: {"id": "FILE7", "viewUrl": "u"} done', **args)
+    rec = record(pid)
+    assert rec["state"] == "created" and rec["file_id"] == "FILE7"
+    assert not rec.get("file_id_unknown")
+
+
+def test_when_the_id_cannot_be_read_any_sharing_is_refused_for_a_while():
+    pid = drive.prepare(
+        artifacts.create("Page", "markdown", "# x")["id"], share="private"
+    )["publish"]
+    args = pre(CREATE, title="x", textContent=f"publish:{pid}")["updatedInput"]
+    post_text(CREATE, "OK, the file was created", **args)
+    rec = record(pid)
+    assert rec["state"] == "created" and rec["file_id_unknown"] is True
+    # the same placeholder cannot make a second file
+    assert (
+        pre(CREATE, title="x", textContent=f"publish:{pid}")["permissionDecision"]
+        == "deny"
+    )
+    # and a sharing of an unknown file is refused, not left to the window's mode
+    out = pre(SHARE, fileId="WHATEVER", permissionId="anyoneWithLink", role="reader")
+    assert out["permissionDecision"] == "deny"
+    # once the window has passed, other files are left alone again
+    rec["created_at"] = time.time() - 7200
+    (drive.publish_dir() / f"{pid}.json").write_text(json.dumps(rec))
+    assert pre(SHARE, fileId="WHATEVER", permissionId="x", role="reader") is None
+
+
 def make_created(share):
     pid = drive.prepare(artifacts.create("Page", "markdown", "# x")["id"], share=share)[
         "publish"

@@ -149,6 +149,13 @@ def pre_create(folder: Path, args: dict) -> Optional[dict]:
 def pre_share(folder: Path, args: dict) -> Optional[dict]:
     rec = by_file_id(folder, str(args.get("fileId") or ""))
     if rec is None:
+        if _unknown_recent(folder):
+            return _answer(
+                "deny",
+                "A file was just published from an artifact but its id could not be "
+                "read, so this sharing cannot be checked: share it by hand in "
+                "Google Drive.",
+            )
         return None  # a file that is not one of ours
     only_link = (
         args.get("permissionId") == "anyoneWithLink"
@@ -171,6 +178,25 @@ def pre_share(folder: Path, args: dict) -> Optional[dict]:
     )
 
 
+UNKNOWN_WINDOW = 3600  # seconds a publication with no readable file id blocks sharing
+
+
+def _unknown_recent(folder: Path) -> bool:
+    now = time.time()
+    for path in folder.glob("*.json"):
+        try:
+            rec = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(rec, dict)
+            and rec.get("file_id_unknown")
+            and now - float(rec.get("created_at", 0)) < UNKNOWN_WINDOW
+        ):
+            return True
+    return False
+
+
 def _json_in(response: Any) -> dict:
     """The first JSON object found in a tool response (text, or content blocks)."""
     texts: list[str] = []
@@ -182,13 +208,24 @@ def _json_in(response: Any) -> dict:
         for block in response:
             if isinstance(block, dict) and isinstance(block.get("text"), str):
                 texts.append(block["text"])
+    decoder = json.JSONDecoder()
     for text in texts:
         try:
             data = json.loads(text)
         except ValueError:
-            continue
+            data = None
         if isinstance(data, dict):
             return data
+        # text around the JSON, e.g. "Created file: {...}": try each "{"
+        for start, char in enumerate(text):
+            if char != "{":
+                continue
+            try:
+                data, _ = decoder.raw_decode(text, start)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                return data
     return {}
 
 
@@ -198,10 +235,14 @@ def post(folder: Path, name: str, args: dict, response: Any) -> None:
         for prop in args.get("addAppProperties") or []:
             if isinstance(prop, dict) and prop.get("name") == "jarvis_publish":
                 rec = load(folder, str(prop.get("value")))
-                if rec and data.get("id"):
+                if rec:
                     rec["state"] = "created"
-                    rec["file_id"] = str(data["id"])
-                    rec["url"] = data.get("viewUrl")
+                    rec["created_at"] = time.time()
+                    if data.get("id"):
+                        rec["file_id"] = str(data["id"])
+                        rec["url"] = data.get("viewUrl")
+                    else:
+                        rec["file_id_unknown"] = True  # see pre_share
                     save(folder, rec)
     elif name.endswith("share_file"):
         rec = by_file_id(folder, str(args.get("fileId") or ""))

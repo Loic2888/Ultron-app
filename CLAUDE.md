@@ -431,7 +431,7 @@ titre, contenu, type et conversion par ce qui est gelé** (`updatedInput`, véri
 d'application `jarvis_publish` et montre la carte Accepter/Refuser (titre, type obtenu, taille, sha256, qui pourra ouvrir, début du
 texte) ; id inconnu, périmé, déjà utilisé ou contenu altéré = refusé ; (3) `share_file` sur ce fichier : seulement « toute personne
 ayant le lien, lecteur » et seulement si c'était demandé, avec **sa propre carte** ; tout autre partage de ce fichier est refusé ;
-le hook `PostToolUse` note l'identifiant et les liens dans l'enregistrement. **Privé par défaut.** Une nouvelle version = **un nouveau
+le hook `PostToolUse` note l'identifiant et les liens dans l'enregistrement. Il lit l'id même si la réponse du connecteur a du texte autour du JSON ; s'il ne le trouve pas, **tout `share_file` est refusé pendant 1 h** (au lieu d'être laissé au mode de la fenêtre) et le même `publish:<id>` ne sert qu'une fois. **Privé par défaut.** Une nouvelle version = **un nouveau
 fichier et un nouveau lien** (le connecteur ne sait pas changer le contenu d'un fichier). Le reste des outils Drive n'est pas
 touché. Essayé avec le vrai Drive (contenus inoffensifs, corbeille ensuite) et, de bout en bout, avec un vrai `claude` (haiku) et un
 faux connecteur : deux cartes, contenu exact, lien rendu. Pas encore fait (PR 2) : réglage de portée dans Settings, lien gardé dans
