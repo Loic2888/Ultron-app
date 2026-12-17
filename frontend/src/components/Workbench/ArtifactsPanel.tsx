@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight, FileCode2, FileJson, FileSpreadsheet, FileText, Folder, FolderPlus, MoreHorizontal } from 'lucide-react';
 
 import {
@@ -41,6 +42,8 @@ const ICONS: Record<ArtifactType, typeof FileText> = {
 
 const message = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
+const MENU_WIDTH = 208;
+
 interface MenuState {
   artifact: ArtifactSummary;
   x: number;
@@ -77,6 +80,13 @@ export default function ArtifactsPanel({
         .catch((err: unknown) => setError(message(err, 'Could not read the artifacts.'))),
     [],
   );
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(null);
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [menu]);
 
   useEffect(() => {
     void load();
@@ -127,6 +137,7 @@ export default function ArtifactsPanel({
     setDropOn(null);
     if (!isOurs(e)) return;
     e.preventDefault();
+    e.stopPropagation(); // a folder sits inside the list: only the innermost target moves it
     const id = e.dataTransfer.getData(ARTIFACT_DRAG);
     if (id) void act(() => moveArtifact(id, folder));
   };
@@ -134,6 +145,7 @@ export default function ArtifactsPanel({
     onDragOver: (e: React.DragEvent) => {
       if (!isOurs(e)) return;
       e.preventDefault();
+      e.stopPropagation();
       e.dataTransfer.dropEffect = 'move';
       setDropOn(key);
     },
@@ -223,7 +235,7 @@ export default function ArtifactsPanel({
           aria-label={`Actions for ${a.title}`}
           onClick={(e) => {
             const box = e.currentTarget.getBoundingClientRect();
-            setMenu({ artifact: a, x: box.right, y: box.bottom });
+            setMenu({ artifact: a, x: box.right - MENU_WIDTH, y: box.bottom });
           }}
         >
           <MoreHorizontal size={14} />
@@ -233,7 +245,7 @@ export default function ArtifactsPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col" onClick={() => menu && setMenu(null)}>
+    <div className="flex h-full min-h-0 flex-col" onClick={() => menu && setMenu(null)} onContextMenu={() => menu && setMenu(null)}>
       <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs" style={{ borderBottom: '1px solid #000' }}>
         <span className="font-semibold" style={{ color: 'var(--color-text)' }}>Artifacts</span>
         <span style={{ color: 'var(--color-text-tertiary)' }}>
@@ -264,12 +276,14 @@ export default function ArtifactsPanel({
           const open = !closed.has(f.id);
           const inside = inFolder[f.id] ?? [];
           return (
-            <section key={f.id} className="mb-1" aria-label={`Folder ${f.name}`}>
-              <div
-                className="flex items-center gap-1.5 rounded px-1.5 py-1 text-xs"
-                style={{ color: 'var(--color-text)', background: dropOn === f.id ? 'rgba(255,255,255,0.08)' : undefined, outline: dropOn === f.id ? '1px dashed var(--color-accent)' : undefined }}
-                {...dropTarget(f.id, f.id)}
-              >
+            <section
+              key={f.id}
+              className="mb-1 rounded"
+              aria-label={`Folder ${f.name}`}
+              style={{ background: dropOn === f.id ? 'rgba(255,255,255,0.08)' : undefined, outline: dropOn === f.id ? '1px dashed var(--color-accent)' : undefined }}
+              {...dropTarget(f.id, f.id)}
+            >
+              <div className="flex items-center gap-1.5 rounded px-1.5 py-1 text-xs" style={{ color: 'var(--color-text)' }}>
                 <button
                   type="button"
                   aria-label={`${open ? 'Close' : 'Open'} ${f.name}`}
@@ -314,12 +328,17 @@ export default function ArtifactsPanel({
         </ul>
       </div>
 
-      {menu && (
+      {menu && createPortal(
         <div
           role="menu"
           aria-label={`Actions for ${menu.artifact.title}`}
-          className="metal-panel fixed z-50 flex min-w-48 flex-col gap-0.5 rounded-md p-1 text-xs"
-          style={{ left: Math.min(menu.x, window.innerWidth - 220), top: Math.min(menu.y, window.innerHeight - 280) }}
+          className="metal-panel fixed flex flex-col gap-0.5 rounded-md p-1 text-xs"
+          style={{
+            width: MENU_WIDTH,
+            zIndex: 1000, // above the floating gauges and the Jarvis orb
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - MENU_WIDTH - 8)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 300)),
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           <MenuItem onClick={() => { setMenu(null); onOpen(menu.artifact); }}>Open</MenuItem>
@@ -336,7 +355,8 @@ export default function ArtifactsPanel({
           ))}
           {folders.length === 0 && <div className="px-2 py-1" style={{ color: 'var(--color-text-tertiary)' }}>No folder yet: use “New folder”.</div>}
           <MenuItem danger onClick={() => { setMenu(null); void askDelete(menu.artifact); }}>Move to trash…</MenuItem>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {plan && (
@@ -344,8 +364,8 @@ export default function ArtifactsPanel({
           <div role="alertdialog" aria-label="Move to trash" className="metal-panel max-w-sm rounded-md p-4 text-xs">
             <p className="mb-2 font-semibold" style={{ color: 'var(--color-text)' }}>Move “{plan.plan.summary.title}” to the trash?</p>
             <p className="mb-3" style={{ color: 'var(--color-text-secondary)' }}>
-              {plan.plan.summary.versions} version{plan.plan.summary.versions > 1 ? 's' : ''} go to <code>~/.jarvis-trash</code>: you can get them back from there.
-              {plan.plan.summary.published > 0 && ` The ${plan.plan.summary.published} copy(ies) already published on Google Drive stay there (and their links keep working).`}
+              {plan.plan.summary.versions === 1 ? '1 version goes' : `${plan.plan.summary.versions} versions go`} to <code>~/.jarvis-trash</code>: you can get {plan.plan.summary.versions === 1 ? 'it' : 'them'} back from there.
+              {plan.plan.summary.published > 0 && ` The ${plan.plan.summary.published === 1 ? 'copy' : `${plan.plan.summary.published} copies`} already published on Google Drive ${plan.plan.summary.published === 1 ? 'stays' : 'stay'} there (and the links keep working).`}
             </p>
             <div className="flex justify-end gap-2">
               <button type="button" className="metal-btn" onClick={() => setPlan(null)}>Cancel</button>

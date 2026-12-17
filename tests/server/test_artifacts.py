@@ -487,10 +487,25 @@ def test_the_trash_keeps_the_artifact_and_is_never_a_removal(tmp_path):
         artifacts.trash(art["id"])  # already gone
 
 
-def test_two_trashed_artifacts_never_collide():
+def test_two_trashed_artifacts_never_collide(monkeypatch):
+    # same second, two artifacts, and even the same id trashed twice by hand
+    monkeypatch.setattr(artifacts.time, "strftime", lambda *a: "20260101-000000")
     one = artifacts.create("A", "markdown", "1")
-    paths = {artifacts.trash(one["id"])}
-    assert len(paths) == 1
+    two = artifacts.create("B", "markdown", "2")
+    first = artifacts.trash(one["id"])
+    second = artifacts.trash(two["id"])
+    assert first != second and Path(first).is_dir() and Path(second).is_dir()
+    again = artifacts.create("A", "markdown", "1")
+    (artifacts.root() / again["id"]).rename(artifacts.root() / one["id"])
+    third = artifacts.trash(one["id"])
+    assert third not in (first, second) and Path(first).is_dir()
+
+
+def test_folder_names_are_normalised():
+    composed = artifacts.create_folder("Projets \u00e9t\u00e9")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.create_folder("Projets e\u0301te\u0301")  # same name, decomposed
+    assert composed["name"] == "Projets \u00e9t\u00e9"
 
 
 def test_routes_folders_move_and_delete_with_a_confirmation():

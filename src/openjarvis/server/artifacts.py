@@ -26,6 +26,7 @@ import secrets
 import shutil
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -455,7 +456,9 @@ def _write_folders(folders: list[dict[str, Any]]) -> None:
 
 
 def _clean_folder_name(name: Any) -> str:
-    text = " ".join(_CONTROL.sub(" ", str(name or "")).split())[:MAX_FOLDER_NAME]
+    # NFC: "é" typed as one character or as e + accent is the same folder name
+    text = unicodedata.normalize("NFC", str(name or ""))
+    text = " ".join(_CONTROL.sub(" ", text).split())[:MAX_FOLDER_NAME]
     if not text:
         raise ArtifactError("A folder needs a name.")
     return text
