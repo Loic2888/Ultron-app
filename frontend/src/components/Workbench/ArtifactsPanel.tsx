@@ -56,11 +56,16 @@ export default function ArtifactsPanel({
   onOpen,
   onDeleted,
   onPublish,
+  publishNote = '',
+  onNoteSeen,
 }: {
   onOpen: (a: ArtifactSummary) => void;
   onDeleted?: (id: string) => void;
   /** Opens a Claude Code window that publishes the artifact on Drive (behind the usual cards). */
   onPublish?: (a: ArtifactSummary) => Promise<void>;
+  /** The reason a publication failed (the list was closed while the window opened). */
+  publishNote?: string;
+  onNoteSeen?: () => void;
 }) {
   const [items, setItems] = useState<ArtifactSummary[] | null>(null);
   const [folders, setFolders] = useState<ArtifactFolder[]>([]);
@@ -104,6 +109,7 @@ export default function ArtifactsPanel({
   }, [load]);
 
   const act = async (job: () => Promise<unknown>, done = '') => {
+    if (publishNote) onNoteSeen?.();
     try {
       await job();
       setNotice(done);
@@ -181,7 +187,7 @@ export default function ArtifactsPanel({
     act(async () => {
       if (!onPublish) throw new Error('Publishing is not available here.');
       await onPublish(a);
-    }, 'A Claude Code window is publishing it: accept the cards it shows, then use “Copy Drive link”.');
+    });
 
   const askDelete = async (a: ArtifactSummary) => {
     try {
@@ -283,9 +289,9 @@ export default function ArtifactsPanel({
           </button>
         )}
       </div>
-      {(error || readError || notice) && (
-        <p className="px-3 py-1 text-xs" role={error || readError ? 'alert' : 'status'} style={{ color: error || readError ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
-          {error || readError || notice}
+      {(error || readError || publishNote || notice) && (
+        <p className="px-3 py-1 text-xs" role={error || readError || publishNote ? 'alert' : 'status'} style={{ color: error || readError || publishNote ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
+          {error || readError || (publishNote ? `Could not publish: ${publishNote}` : notice)}
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-auto p-2" {...dropTarget('top', null)} style={{ outline: dropOn === 'top' ? '1px dashed var(--color-accent)' : undefined }}>

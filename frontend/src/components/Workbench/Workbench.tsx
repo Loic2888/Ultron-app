@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Plus, SquareTerminal, X, FileCode2, Cpu, Layers, Sparkles } from 'lucide-react';
-import { publishPrompt } from './artifactModel';
+import { publishOnDrive } from './publishOnDrive';
 import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
 import { closeShell } from '../../lib/terminalApi';
@@ -98,6 +98,8 @@ export function Workbench() {
   const repos = useWorkspace((s) => s.repos);
   const activeRepo = useWorkspace((s) => s.activeRepo);
   const sessions = useWorkspace((s) => s.sessions);
+  // Why a "Publish on Drive" failed: the list was left to open the window, so it is shown when the list comes back.
+  const [publishNote, setPublishNote] = useState('');
   const dirtyKey = useWorkspace((s) => dirtyKeyOf(s.buffers));
   const dirtyPaths = new Set(dirtyKey ? dirtyKey.split('\n') : []);
   const state = useWorkspace.getState();
@@ -183,16 +185,26 @@ export function Workbench() {
                 <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
                   <ArtifactsPanel
                     onOpen={(a) => state.openArtifact(activeRepo, a.id, a.title)}
+                    publishNote={publishNote}
+                    onNoteSeen={() => setPublishNote('')}
                     onPublish={async (a) => {
-                      // The same path as a window opened by Ultron: a new chat, the request sent as the first message.
-                      state.addClaudeTab(activeRepo);
-                      const tabs = useWorkspace.getState().sessions[activeRepo].tabs;
-                      const tab = tabs[tabs.length - 1];
-                      if (!tab || tab.kind !== 'claude' || !tab.chat) throw new Error('The chat could not be opened.');
-                      await useClaude.getState().open(tab.chat, activeRepo);
-                      const chat = useClaude.getState().chats[tab.chat];
-                      if (chat?.status !== 'ready') throw new Error(chat?.error || 'The chat did not start.');
-                      await useClaude.getState().send(tab.chat, publishPrompt(a.id));
+                      setPublishNote(
+                        (await publishOnDrive(a.id, {
+                          repo: activeRepo,
+                          activeTabId: () => useWorkspace.getState().sessions[activeRepo]?.activeTab ?? undefined,
+                          addClaudeTab: (repo) => state.addClaudeTab(repo),
+                          lastTab: (repo) => {
+                            const tabs = useWorkspace.getState().sessions[repo]?.tabs ?? [];
+                            return tabs[tabs.length - 1];
+                          },
+                          openChat: (key, repo) => useClaude.getState().open(key, repo),
+                          chatState: (key) => useClaude.getState().chats[key],
+                          send: (key, text) => useClaude.getState().send(key, text),
+                          closeChat: (key) => useClaude.getState().close(key),
+                          closeTab: (repo, id) => state.closeTab(repo, id),
+                          selectTab: (repo, id) => state.selectTab(repo, id),
+                        })) ?? '',
+                      );
                     }}
                     onDeleted={(id) => {
                       // A tab of a deleted artifact would only show an error: close it in every repo.
