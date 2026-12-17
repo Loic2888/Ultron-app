@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { ServerEvent } from '../../lib/claudeApi';
 import {
+  allAnswered,
+  answerOf,
+  buildAnswers,
   elapsedLabel,
+  emptyChoice,
+  parseQuestions,
   emptyChat,
   jarvisAsk,
   prettyModel,
@@ -385,5 +390,57 @@ describe('work that goes on after the turn ended', () => {
     expect(run([tasks(2), ev({ type: 'jarvis', kind: 'process_exit', code: 0, during_turn: false })]).bgTasks).toBe(0);
     expect(run([tasks(2), ev({ type: 'jarvis', kind: 'closed' })]).bgTasks).toBe(0);
     expect(run([tasks(2), ev({ type: 'jarvis', kind: 'idle_stopped', interrupted: [] })]).bgTasks).toBe(0);
+  });
+});
+
+describe('the questions Claude asks', () => {
+  const input = {
+    questions: [
+      { question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'Red', description: 'r' }, { label: 'Blue' }] },
+      { question: 'Which sizes?', header: 'Size', multiSelect: true, options: [{ label: 'S', description: '' }, { label: 'L', description: '' }] },
+    ],
+  };
+
+  it('reads the questions of AskUserQuestion and nothing else', () => {
+    const qs = parseQuestions('AskUserQuestion', input);
+    expect(qs).toHaveLength(2);
+    expect(qs?.[0]).toMatchObject({ question: 'Which color?', header: 'Color', multiSelect: false });
+    expect(qs?.[0].options[1]).toEqual({ label: 'Blue', description: '' });
+    expect(parseQuestions('Bash', input)).toBeNull();
+    expect(parseQuestions(null, input)).toBeNull();
+  });
+
+  it('falls back to the generic card when the request is malformed', () => {
+    for (const bad of [
+      null, {}, { questions: [] }, { questions: 'x' },
+      { questions: [{ question: '', options: [] }] },
+      { questions: [{ question: 'Q', options: 'x' }] },
+      { questions: [{ question: 'Q', options: [{ label: '' }] }] },
+      { questions: [{ question: 'Q', options: [] }, { question: 'Q', options: [] }] }, // same text twice
+      { questions: Array.from({ length: 9 }, (_, i) => ({ question: `Q${i}`, options: [] })) },
+    ]) {
+      expect(parseQuestions('AskUserQuestion', bad)).toBeNull();
+    }
+  });
+
+  it('builds the answer of a single choice, a multiple choice and the owner\'s own words', () => {
+    const [color, sizes] = parseQuestions('AskUserQuestion', input)!;
+    expect(answerOf(color, emptyChoice())).toBe('');
+    expect(answerOf(color, { picked: ['Blue'], otherOn: false, other: '' })).toBe('Blue');
+    // "Other" replaces the listed option for a single choice, and empty own words are no answer
+    expect(answerOf(color, { picked: ['Blue'], otherOn: true, other: ' green ' })).toBe('green');
+    expect(answerOf(color, { picked: [], otherOn: true, other: '  ' })).toBe('');
+    // several: options in their own order, then the owner's words
+    expect(answerOf(sizes, { picked: ['L', 'S'], otherOn: false, other: '' })).toBe('S, L');
+    expect(answerOf(sizes, { picked: ['L'], otherOn: true, other: 'XXL' })).toBe('L, XXL');
+    expect(answerOf(sizes, { picked: [], otherOn: false, other: '' })).toBe('');
+  });
+
+  it('is ready only when every question has an answer, and keys the answers by question', () => {
+    const qs = parseQuestions('AskUserQuestion', input)!;
+    const done = [{ picked: ['Red'], otherOn: false, other: '' }, { picked: ['S'], otherOn: false, other: '' }];
+    expect(allAnswered(qs, [done[0], emptyChoice()])).toBe(false);
+    expect(allAnswered(qs, done)).toBe(true);
+    expect(buildAnswers(qs, done)).toEqual({ 'Which color?': 'Red', 'Which sizes?': 'S' });
   });
 });

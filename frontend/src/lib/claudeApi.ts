@@ -122,8 +122,19 @@ export interface FileAttachment {
 export const sendMessage = (id: string, text: string, images: ImageAttachment[] = [], files: FileAttachment[] = []) =>
   post<{ ok: boolean }>(`/v1/claude/sessions/${id}/message`, { text, images, files });
 
-export const decide = (id: string, requestId: string, allow: boolean) =>
-  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/decision`, { request_id: requestId, allow });
+export const decide = (
+  id: string,
+  requestId: string,
+  allow: boolean,
+  answers?: Record<string, string>,
+  message?: string,
+) =>
+  post<{ ok: boolean }>(`/v1/claude/sessions/${id}/decision`, {
+    request_id: requestId,
+    allow,
+    ...(answers ? { answers } : {}),
+    ...(message ? { message } : {}),
+  });
 
 export const interrupt = (id: string) => post<{ ok: boolean }>(`/v1/claude/sessions/${id}/interrupt`);
 

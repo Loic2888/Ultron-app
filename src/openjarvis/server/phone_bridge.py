@@ -1624,6 +1624,18 @@ class PhoneBridge:
                 "Answer it on the PC."
             )
             return
+        if tool == "AskUserQuestion":
+            # A question, not a permission: no Accept button makes sense. It is
+            # answered in the app (a turn started from the phone times out as usual).
+            asked = ((event.get("input") or {}).get("questions") or [{}])[0]
+            text = asked.get("question") if isinstance(asked, dict) else None
+            self._arm_expiry(window, name, rid, short)
+            await self._say_safe(
+                f"📂 {name} asks you a question"
+                + (f": {scrub(str(text)[:300], (self.cfg.token,))}" if text else "")
+                + "\nAnswer it in the app."
+            )
+            return
         level, why = phone_approvals.risk(
             tool, event.get("input"), window.cwd, getattr(window, "rules", None)
         )

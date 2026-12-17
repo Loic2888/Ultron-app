@@ -75,7 +75,13 @@ interface Store {
   send: (key: string, text: string, images?: api.ImageAttachment[], files?: api.FileAttachment[]) => Promise<void>;
   /** `/clear`: ends this conversation and starts a fresh one in the same window. */
   clear: (key: string) => Promise<void>;
-  decide: (key: string, requestId: string, allow: boolean) => Promise<boolean>;
+  decide: (
+    key: string,
+    requestId: string,
+    allow: boolean,
+    answers?: Record<string, string>,
+    message?: string,
+  ) => Promise<boolean>;
   interrupt: (key: string) => Promise<void>;
   changeMode: (key: string, mode: PermissionMode) => Promise<void>;
   changeSettings: (key: string, modelChoice: string | null, effort: api.Effort | null) => Promise<void>;
@@ -355,14 +361,14 @@ export const useClaude = create<Store>((set, get) => {
       }
     },
 
-    decide: async (key, requestId, allow) => {
+    decide: async (key, requestId, allow, answers, message) => {
       const chat = get().chats[key];
       if (!chat?.sessionId) {
         patch(key, { error: 'This chat is not connected: your answer was not sent.' });
         return false;
       }
       try {
-        await api.decide(chat.sessionId, requestId, allow);
+        await api.decide(chat.sessionId, requestId, allow, answers, message);
         return true;
       } catch (err) {
         patch(key, { error: messageOf(err, 'Could not send your answer.') });

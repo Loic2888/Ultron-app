@@ -261,6 +261,27 @@ class TestWindowCards:
 
         asyncio.run(go())
 
+    def test_a_question_is_sent_as_a_line_to_answer_in_the_app(self):
+        async def go():
+            bridge, fake = make()
+            win = AskingWindow()
+            await followed(bridge, win)
+            await win.ask(
+                "r1",
+                "AskUserQuestion",
+                {"questions": [{"question": "Which color?", "options": []}]},
+            )
+            await asyncio.sleep(0.3)
+            assert cards(fake) == []  # no Accept button: it is not a permission
+            texts = [p["text"] for m, p in fake.calls if m == "sendMessage"]
+            assert any(
+                "Which color?" in t and "Answer it in the app" in t for t in texts
+            )
+            assert win.answers == []  # nothing was answered for the owner
+            await close(bridge)
+
+        asyncio.run(go())
+
     def test_a_reason_from_elsewhere_leaves_the_arguments_on_the_card(self):
         async def go():
             bridge, fake = make()

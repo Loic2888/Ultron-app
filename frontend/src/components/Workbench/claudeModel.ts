@@ -477,3 +477,72 @@ export function elapsedLabel(startedAt: number, now: number): string {
   if (mins < 60) return `${mins}m`;
   return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`;
 }
+
+// ---- the questions Claude asks (AskUserQuestion), answered by clicking ----
+
+export const ASK_TOOL = 'AskUserQuestion';
+
+export interface AskOption {
+  label: string;
+  description: string;
+}
+
+export interface AskQuestion {
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  options: AskOption[];
+}
+
+/** What the owner chose for one question: listed options, and/or their own words ("Other"). */
+export interface AskChoice {
+  picked: string[];
+  otherOn: boolean;
+  other: string;
+}
+
+export const emptyChoice = (): AskChoice => ({ picked: [], otherOn: false, other: '' });
+
+/**
+ * The questions of an AskUserQuestion request, or null when the request is not
+ * one or is malformed (the generic approval card is shown then: nothing is lost).
+ */
+export function parseQuestions(name: string | null | undefined, input: unknown): AskQuestion[] | null {
+  if (name !== ASK_TOOL || !isObj(input) || !Array.isArray(input.questions)) return null;
+  if (input.questions.length === 0 || input.questions.length > 8) return null;
+  const out: AskQuestion[] = [];
+  for (const raw of input.questions) {
+    if (!isObj(raw) || typeof raw.question !== 'string' || !raw.question.trim()) return null;
+    if (!Array.isArray(raw.options) || raw.options.length > 12) return null;
+    const options: AskOption[] = [];
+    for (const o of raw.options) {
+      if (!isObj(o) || typeof o.label !== 'string' || !o.label.trim()) return null;
+      options.push({ label: o.label, description: typeof o.description === 'string' ? o.description : '' });
+    }
+    out.push({
+      question: raw.question,
+      header: typeof raw.header === 'string' ? raw.header.slice(0, 40) : '',
+      multiSelect: raw.multiSelect === true,
+      options,
+    });
+  }
+  // The answers are keyed by the question text: two equal texts would be one answer.
+  if (new Set(out.map((q) => q.question)).size !== out.length) return null;
+  return out;
+}
+
+/** The answer text of one question ('' when nothing is chosen yet): options in their order, then the owner's words. */
+export function answerOf(q: AskQuestion, c: AskChoice): string {
+  const own = c.otherOn ? c.other.trim() : '';
+  if (!q.multiSelect) return own || (c.otherOn ? '' : (q.options.find((o) => c.picked.includes(o.label))?.label ?? ''));
+  const labels = q.options.filter((o) => c.picked.includes(o.label)).map((o) => o.label);
+  return [...labels, ...(own ? [own] : [])].join(', ');
+}
+
+export const allAnswered = (qs: AskQuestion[], choices: AskChoice[]): boolean =>
+  qs.every((q, i) => answerOf(q, choices[i] ?? emptyChoice()) !== '');
+
+/** `{question text: answer}`, as the server and `claude` expect it. */
+export function buildAnswers(qs: AskQuestion[], choices: AskChoice[]): Record<string, string> {
+  return Object.fromEntries(qs.map((q, i) => [q.question, answerOf(q, choices[i] ?? emptyChoice())]));
+}
