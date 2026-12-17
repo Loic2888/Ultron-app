@@ -61,6 +61,7 @@ export default function ArtifactsPanel({
   const [items, setItems] = useState<ArtifactSummary[] | null>(null);
   const [folders, setFolders] = useState<ArtifactFolder[]>([]);
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
   const [notice, setNotice] = useState('');
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -75,9 +76,9 @@ export default function ArtifactsPanel({
         .then(([list, dirs]) => {
           setItems(list);
           setFolders(dirs);
-          setError('');
+          setReadError('');
         })
-        .catch((err: unknown) => setError(message(err, 'Could not read the artifacts.'))),
+        .catch((err: unknown) => setReadError(message(err, 'Could not read the artifacts.'))),
     [],
   );
 
@@ -192,7 +193,7 @@ export default function ArtifactsPanel({
     void act(() => (id ? renameFolder(id, text) : createFolder(text)));
   };
 
-  if (error && !items) return <p className="p-4 text-xs" style={{ color: 'var(--color-error)' }} role="alert">{error}</p>;
+  if (readError && !items) return <p className="p-4 text-xs" style={{ color: 'var(--color-error)' }} role="alert">{readError}</p>;
   if (!items) return <p className="p-4 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Loading…</p>;
 
   const { top, inFolder } = groupByFolder(items, folders);
@@ -245,7 +246,7 @@ export default function ArtifactsPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col" onClick={() => menu && setMenu(null)} onContextMenu={() => menu && setMenu(null)}>
+    <div className="flex h-full min-h-0 flex-col" onClick={() => menu && setMenu(null)} onContextMenu={(e) => menu && !e.defaultPrevented && setMenu(null)}>
       <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs" style={{ borderBottom: '1px solid #000' }}>
         <span className="font-semibold" style={{ color: 'var(--color-text)' }}>Artifacts</span>
         <span style={{ color: 'var(--color-text-tertiary)' }}>
@@ -260,9 +261,9 @@ export default function ArtifactsPanel({
           </button>
         )}
       </div>
-      {(error || notice) && (
-        <p className="px-3 py-1 text-xs" role={error ? 'alert' : 'status'} style={{ color: error ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
-          {error || notice}
+      {(error || readError || notice) && (
+        <p className="px-3 py-1 text-xs" role={error || readError ? 'alert' : 'status'} style={{ color: error || readError ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
+          {error || readError || notice}
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-auto p-2" {...dropTarget('top', null)} style={{ outline: dropOn === 'top' ? '1px dashed var(--color-accent)' : undefined }}>
@@ -356,7 +357,7 @@ export default function ArtifactsPanel({
           {folders.length === 0 && <div className="px-2 py-1" style={{ color: 'var(--color-text-tertiary)' }}>No folder yet: use “New folder”.</div>}
           <MenuItem danger onClick={() => { setMenu(null); void askDelete(menu.artifact); }}>Move to trash…</MenuItem>
         </div>,
-        document.body,
+        document.querySelector('.wb-root') ?? document.body,
       )}
 
       {plan && (
