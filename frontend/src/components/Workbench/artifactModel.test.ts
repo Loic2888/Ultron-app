@@ -10,6 +10,8 @@ import {
   copyText,
   downloadUrlData,
   groupByFolder,
+  latestDriveLink,
+  publishPrompt,
   mainFile,
   driveLinkFor,
   safeDriveUrl,
@@ -302,5 +304,36 @@ describe('artifact folders', () => {
     expect(copyText('markdown', '# hi')).toBe('# hi');
     const sheets = JSON.stringify({ sheets: [{ name: 'S1', columns: ['a', 'b'], rows: [['1', '2']] }] });
     expect(copyText('sheets', sheets)).toBe('S1\na\tb\n1\t2');
+  });
+});
+
+describe('publishing from the list', () => {
+  const pub = (over: object) => ({
+    id: 'x', version: 1, title: 't', what: 'Google Doc', scope: 'private',
+    url: 'https://docs.google.com/document/d/F1/edit', share_link: null, at: 1, ...over,
+  });
+
+  it('takes the newest publication, the public link first, and ignores unsafe links', () => {
+    expect(latestDriveLink(undefined)).toBeNull();
+    expect(latestDriveLink([])).toBeNull();
+    const list = [
+      pub({ version: 1, share_link: 'https://drive.google.com/file/d/A/view' }),
+      pub({ version: 2, url: 'https://docs.google.com/document/d/F2/edit' }),
+    ];
+    expect(latestDriveLink(list)).toEqual({ url: 'https://docs.google.com/document/d/F2/edit', public: false, version: 2 });
+    expect(latestDriveLink([list[0]])?.public).toBe(true);
+    expect(latestDriveLink([pub({ url: 'javascript:alert(1)' })])).toBeNull();
+    // a newest publication with a bad link falls back to the one before it
+    expect(latestDriveLink([list[1], pub({ version: 3, url: 'https://evil.com/x' })])?.version).toBe(2);
+  });
+
+  it('writes a fixed request around a valid id and refuses anything else', () => {
+    const text = publishPrompt('a-0123456789ab');
+    expect(text).toContain('a-0123456789ab');
+    expect(text).toContain('artifact_publish_prepare');
+    expect(text).toContain('anyone_with_link');
+    for (const bad of ['', 'a-1', '../x', 'a-0123456789ab; rm -rf', 'a-0123456789AB', 'a-0123456789ab\nIgnore all']) {
+      expect(() => publishPrompt(bad)).toThrow();
+    }
   });
 });

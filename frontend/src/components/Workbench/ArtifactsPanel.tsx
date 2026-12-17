@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight, FileCode2, FileJson, FileSpreadsheet, FileText, Folder, FolderPlus, MoreHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cloud, FileCode2, FileJson, FileSpreadsheet, FileText, Folder, FolderPlus, MoreHorizontal } from 'lucide-react';
 
 import {
   artifactFile,
@@ -26,6 +26,7 @@ import {
   exportChoices,
   filenameFromDisposition,
   groupByFolder,
+  latestDriveLink,
   mainFile,
   sizeLabel,
   whenLabel,
@@ -54,9 +55,12 @@ interface MenuState {
 export default function ArtifactsPanel({
   onOpen,
   onDeleted,
+  onPublish,
 }: {
   onOpen: (a: ArtifactSummary) => void;
   onDeleted?: (id: string) => void;
+  /** Opens a Claude Code window that publishes the artifact on Drive (behind the usual cards). */
+  onPublish?: (a: ArtifactSummary) => Promise<void>;
 }) {
   const [items, setItems] = useState<ArtifactSummary[] | null>(null);
   const [folders, setFolders] = useState<ArtifactFolder[]>([]);
@@ -166,6 +170,19 @@ export default function ArtifactsPanel({
       '',
     );
 
+  const copyDriveLink = (a: ArtifactSummary) =>
+    act(async () => {
+      const link = latestDriveLink(a.drive);
+      if (!link) throw new Error('This artifact is not on Drive yet.');
+      await navigator.clipboard.writeText(link.url);
+    }, driveCopiedNotice(a));
+
+  const publish = (a: ArtifactSummary) =>
+    act(async () => {
+      if (!onPublish) throw new Error('Publishing is not available here.');
+      await onPublish(a);
+    }, 'A Claude Code window is publishing it: accept the cards it shows, then use “Copy Drive link”.');
+
   const askDelete = async (a: ArtifactSummary) => {
     try {
       setPlan({ artifact: a, plan: await prepareDelete(a.id) });
@@ -221,7 +238,12 @@ export default function ArtifactsPanel({
         >
           <Icon size={16} style={{ color: 'var(--color-accent)' }} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-semibold">{a.title}</span>
+            <span className="flex items-center gap-1.5 truncate font-semibold">
+              <span className="truncate">{a.title}</span>
+              {latestDriveLink(a.drive) && (
+                <Cloud size={12} aria-label="On Google Drive" style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
+              )}
+            </span>
             <span className="block truncate" style={{ color: 'var(--color-text-tertiary)' }}>
               {a.type} · v{a.version} · {sizeLabel(a.size)}
               {a.repo ? ` · ${basename(a.repo)}` : ''}
@@ -250,7 +272,7 @@ export default function ArtifactsPanel({
       <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs" style={{ borderBottom: '1px solid #000' }}>
         <span className="font-semibold" style={{ color: 'var(--color-text)' }}>Artifacts</span>
         <span style={{ color: 'var(--color-text-tertiary)' }}>
-          {items.length} · drag one onto a folder, or out of the app to send it as a file
+          {items.length} · drag one onto a folder · ⋯ to copy it, publish it on Drive or trash it
         </span>
         <span className="flex-1" />
         {naming && naming.id === null ? (
@@ -347,6 +369,25 @@ export default function ArtifactsPanel({
             Download (.{mainFile(menu.artifact.type)?.ext ?? 'file'})
           </MenuItem>
           <MenuItem onClick={() => { setMenu(null); void copy(menu.artifact); }}>Copy content</MenuItem>
+          {latestDriveLink(menu.artifact.drive) && (
+            <>
+              <MenuItem onClick={() => { setMenu(null); void copyDriveLink(menu.artifact); }}>Copy Drive link</MenuItem>
+              <MenuItem
+                onClick={() => {
+                  const link = latestDriveLink(menu.artifact.drive);
+                  setMenu(null);
+                  if (link) window.open(link.url, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                Open on Drive
+              </MenuItem>
+            </>
+          )}
+          {onPublish && (
+            <MenuItem onClick={() => { setMenu(null); void publish(menu.artifact); }}>
+              {latestDriveLink(menu.artifact.drive) ? 'Publish this version on Drive again…' : 'Publish on Drive…'}
+            </MenuItem>
+          )}
           <div className="px-2 pt-1 text-[10px] uppercase" style={{ color: 'var(--color-text-tertiary)' }}>Move to</div>
           {menu.artifact.folder && <MenuItem onClick={() => { setMenu(null); void act(() => moveArtifact(menu.artifact.id, null)); }}>Top (no folder)</MenuItem>}
           {folders.filter((f) => f.id !== menu.artifact.folder).map((f) => (
@@ -377,6 +418,12 @@ export default function ArtifactsPanel({
       )}
     </div>
   );
+}
+
+function driveCopiedNotice(a: ArtifactSummary): string {
+  return latestDriveLink(a.drive)?.public
+    ? 'Drive link copied: anyone with it can read the file. Paste it in Discord or Slack.'
+    : 'Drive link copied, but only you can open it (it was published as private).';
 }
 
 function MenuItem({ children, onClick, danger = false }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {

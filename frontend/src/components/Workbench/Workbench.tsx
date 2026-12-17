@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { Plus, SquareTerminal, X, FileCode2, Cpu, Layers, Sparkles } from 'lucide-react';
+import { publishPrompt } from './artifactModel';
 import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
 import { closeShell } from '../../lib/terminalApi';
@@ -182,6 +183,17 @@ export function Workbench() {
                 <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
                   <ArtifactsPanel
                     onOpen={(a) => state.openArtifact(activeRepo, a.id, a.title)}
+                    onPublish={async (a) => {
+                      // The same path as a window opened by Ultron: a new chat, the request sent as the first message.
+                      state.addClaudeTab(activeRepo);
+                      const tabs = useWorkspace.getState().sessions[activeRepo].tabs;
+                      const tab = tabs[tabs.length - 1];
+                      if (!tab || tab.kind !== 'claude' || !tab.chat) throw new Error('The chat could not be opened.');
+                      await useClaude.getState().open(tab.chat, activeRepo);
+                      const chat = useClaude.getState().chats[tab.chat];
+                      if (chat?.status !== 'ready') throw new Error(chat?.error || 'The chat did not start.');
+                      await useClaude.getState().send(tab.chat, publishPrompt(a.id));
+                    }}
                     onDeleted={(id) => {
                       // A tab of a deleted artifact would only show an error: close it in every repo.
                       for (const [repo, sess] of Object.entries(useWorkspace.getState().sessions)) {
