@@ -8,6 +8,7 @@ import {
   elapsedLabel,
   emptyChoice,
   parseQuestions,
+  splitRecommended,
   emptyChat,
   jarvisAsk,
   prettyModel,
@@ -442,5 +443,27 @@ describe('the questions Claude asks', () => {
     expect(allAnswered(qs, [done[0], emptyChoice()])).toBe(false);
     expect(allAnswered(qs, done)).toBe(true);
     expect(buildAnswers(qs, done)).toEqual({ 'Which color?': 'Red', 'Which sizes?': 'S' });
+  });
+});
+
+describe('the recommended option', () => {
+  it('spots the label Claude marks with (Recommended), in any case and with spaces', () => {
+    expect(splitRecommended('Blue (Recommended)')).toEqual({ text: 'Blue', recommended: true });
+    expect(splitRecommended('Blue (recommended)  ')).toEqual({ text: 'Blue', recommended: true });
+    expect(splitRecommended('Use SQLite (RECOMMENDED)').text).toBe('Use SQLite');
+  });
+
+  it('leaves every other label alone, and never empties one', () => {
+    expect(splitRecommended('Blue')).toEqual({ text: 'Blue', recommended: false });
+    expect(splitRecommended('Recommended reading')).toEqual({ text: 'Recommended reading', recommended: false });
+    expect(splitRecommended('(Recommended) first')).toEqual({ text: '(Recommended) first', recommended: false });
+    expect(splitRecommended('(Recommended)')).toEqual({ text: '(Recommended)', recommended: false });
+  });
+
+  it('keeps the full label in the answer', () => {
+    const qs = parseQuestions('AskUserQuestion', {
+      questions: [{ question: 'Q?', options: [{ label: 'Blue (Recommended)' }, { label: 'Red' }] }],
+    })!;
+    expect(answerOf(qs[0], { picked: ['Blue (Recommended)'], otherOn: false, other: '' })).toBe('Blue (Recommended)');
   });
 });

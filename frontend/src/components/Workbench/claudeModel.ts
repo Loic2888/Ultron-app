@@ -546,3 +546,15 @@ export const allAnswered = (qs: AskQuestion[], choices: AskChoice[]): boolean =>
 export function buildAnswers(qs: AskQuestion[], choices: AskChoice[]): Record<string, string> {
   return Object.fromEntries(qs.map((q, i) => [q.question, answerOf(q, choices[i] ?? emptyChoice())]));
 }
+
+const RECOMMENDED = /\s*\(recommended\)\s*$/i;
+
+/**
+ * Claude marks the option it recommends by ending its label with "(Recommended)"
+ * (that is what the tool asks it to do). The card shows that as a badge; the answer
+ * sent back stays the full label, exactly as Claude wrote it.
+ */
+export function splitRecommended(label: string): { text: string; recommended: boolean } {
+  const text = label.replace(RECOMMENDED, '');
+  return text !== label && text.trim() !== '' ? { text, recommended: true } : { text: label, recommended: false };
+}

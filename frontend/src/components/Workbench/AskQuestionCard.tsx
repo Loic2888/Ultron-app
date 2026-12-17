@@ -5,6 +5,7 @@ import {
   allAnswered,
   buildAnswers,
   emptyChoice,
+  splitRecommended,
   type AskChoice,
   type AskQuestion,
 } from './claudeModel';
@@ -71,7 +72,9 @@ export default function AskQuestionCard({
                 <span className="font-semibold">{q.question}</span>
                 {q.multiSelect && <span style={{ color: 'var(--color-text-tertiary)' }}> (several possible)</span>}
               </legend>
-              {q.options.map((o) => (
+              {q.options.map((o) => {
+                const shown = splitRecommended(o.label);
+                return (
                 <label key={o.label} className="flex cursor-pointer items-start gap-2 rounded px-1 py-0.5 hover:bg-white/5">
                   <input
                     type={Input}
@@ -91,13 +94,22 @@ export default function AskQuestionCard({
                     }
                   />
                   <span style={{ color: 'var(--color-text)' }}>
-                    {o.label}
+                    {shown.text}
+                    {shown.recommended && (
+                      <span
+                        className="ml-1.5 rounded px-1.5 py-0.5 text-[10px] uppercase"
+                        style={{ background: 'var(--color-accent)', color: '#050607', fontWeight: 700 }}
+                      >
+                        Recommended
+                      </span>
+                    )}
                     {o.description && (
                       <span className="block" style={{ color: 'var(--color-text-secondary)' }}>{o.description}</span>
                     )}
                   </span>
                 </label>
-              ))}
+                );
+              })}
               <label className="flex cursor-pointer items-start gap-2 rounded px-1 py-0.5 hover:bg-white/5">
                 <input
                   type={Input}
