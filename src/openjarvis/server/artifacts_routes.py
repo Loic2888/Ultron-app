@@ -12,7 +12,7 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for artifact routes")
 
 from openjarvis.server import artifact_drive, artifacts, journal
-from openjarvis.server.workspace_routes import guard
+from openjarvis.server.workspace_routes import CONFIRM_TTL, Confirmations, guard
 
 
 class CreateBody(BaseModel):
@@ -25,6 +25,18 @@ class CreateBody(BaseModel):
 class UpdateBody(BaseModel):
     content: str
     title: Optional[str] = None
+
+
+class FolderBody(BaseModel):
+    name: str
+
+
+class MoveBody(BaseModel):
+    folder: Optional[str] = None
+
+
+class DeleteBody(BaseModel):
+    token: str
 
 
 class DriveScopeBody(BaseModel):
@@ -41,6 +53,7 @@ def _bad(exc: artifacts.ArtifactError) -> HTTPException:
 
 def create_artifacts_router() -> APIRouter:
     router = APIRouter(tags=["artifacts"])
+    confirmations = Confirmations()
 
     @router.get("/v1/artifact-drive/settings")
     async def get_drive_settings(request: Request) -> dict[str, Any]:
@@ -69,6 +82,93 @@ def create_artifacts_router() -> APIRouter:
         artifact_drive.forget_folder()
         journal.log("artifacts", "Dossier Drive des artefacts oublié")
         return {"folder": False}
+
+    @router.get("/v1/artifact-folders")
+    async def get_folders(request: Request) -> dict[str, Any]:
+        guard(request)
+        return {"folders": artifacts.list_folders()}
+
+    @router.post("/v1/artifact-folders")
+    async def make_folder(request: Request, body: FolderBody) -> dict[str, Any]:
+        guard(request)
+        try:
+            folder = artifacts.create_folder(body.name)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log("artifacts", f"Dossier d'artefacts créé : {folder['name']}")
+        return folder
+
+    @router.put("/v1/artifact-folders/{folder_id}")
+    async def rename_folder(
+        request: Request, folder_id: str, body: FolderBody
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            return artifacts.rename_folder(folder_id, body.name)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+
+    @router.delete("/v1/artifact-folders/{folder_id}")
+    async def remove_folder(request: Request, folder_id: str) -> dict[str, Any]:
+        """The artifacts of the folder go back to the top: none is deleted."""
+        guard(request)
+        try:
+            moved = artifacts.delete_folder(folder_id)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log(
+            "artifacts", f"Dossier d'artefacts supprimé ({moved} remis en haut)"
+        )
+        return {"moved": moved}
+
+    @router.put("/v1/artifacts/{artifact_id}/folder")
+    async def move_artifact(
+        request: Request, artifact_id: str, body: MoveBody
+    ) -> dict[str, Any]:
+        guard(request)
+        try:
+            return artifacts.set_folder(artifact_id, body.folder)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+
+    @router.post("/v1/artifacts/{artifact_id}/prepare-delete")
+    async def prepare_delete(request: Request, artifact_id: str) -> dict[str, Any]:
+        """Say what a deletion does and hand back the one-shot token it needs."""
+        guard(request)
+        try:
+            art = artifacts.read(artifact_id)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        token = confirmations.issue("artifact-delete", artifact_id)
+        return {
+            "token": token,
+            "expires_in": int(CONFIRM_TTL),
+            "summary": {
+                "title": art["title"],
+                "type": art["type"],
+                "versions": len(art["versions"]),
+                "published": len(art.get("drive") or []),
+            },
+        }
+
+    @router.post("/v1/artifacts/{artifact_id}/delete")
+    async def delete_artifact(
+        request: Request, artifact_id: str, body: DeleteBody
+    ) -> dict[str, Any]:
+        """Moves to ~/.jarvis-trash (recoverable); never removes for good."""
+        guard(request)
+        if not confirmations.consume(body.token, "artifact-delete", artifact_id):
+            raise HTTPException(
+                status_code=403,
+                detail="This deletion was not confirmed (or the confirmation expired)",
+            )
+        try:
+            title = artifacts.read(artifact_id)["title"]
+            moved = artifacts.trash(artifact_id)
+        except artifacts.ArtifactError as exc:
+            raise _bad(exc)
+        journal.log("artifacts", f"Artefact supprimé (corbeille) : {title}")
+        return {"moved_to": moved}
 
     @router.get("/v1/artifacts")
     async def list_artifacts(request: Request) -> dict[str, Any]:

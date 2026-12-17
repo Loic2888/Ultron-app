@@ -180,7 +180,15 @@ export function Workbench() {
             <div className="metal-well flex-1 min-h-0">
               {activeRepo && activeTab?.kind === 'artifacts' ? (
                 <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
-                  <ArtifactsPanel onOpen={(a) => state.openArtifact(activeRepo, a.id, a.title)} />
+                  <ArtifactsPanel
+                    onOpen={(a) => state.openArtifact(activeRepo, a.id, a.title)}
+                    onDeleted={(id) => {
+                      // A tab of a deleted artifact would only show an error: close it in every repo.
+                      for (const [repo, sess] of Object.entries(useWorkspace.getState().sessions)) {
+                        for (const t of sess.tabs) if (t.kind === 'artifact' && t.artifact === id) state.closeTab(repo, t.id);
+                      }
+                    }}
+                  />
                 </Suspense>
               ) : activeRepo && activeTab?.kind === 'artifact' && activeTab.artifact ? (
                 <Suspense fallback={<Placeholder title={activeTab.title} text="Loading…" />}>
