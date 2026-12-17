@@ -74,7 +74,7 @@ function teardown(): void {
   }
 }
 
-export const useTtsStore = create<TtsStore>((set, get) => ({
+export const useTtsStore = create<TtsStore>((set) => ({
   state: 'idle',
   speakingId: null,
   error: null,

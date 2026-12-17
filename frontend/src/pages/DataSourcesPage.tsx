@@ -3,11 +3,8 @@ import { motion } from 'motion/react';
 import { useAppStore } from '../lib/store';
 import { getBase, authHeaders } from '../lib/api';
 import {
-  Database, FolderOpen, FileText,
-  Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
-  Package, Upload, Link2, PhoneCall, KeyRound, Plug,
+  Database, KeyRound, Plug,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
 import { ClaudeAccountCard } from '../components/Workbench/ClaudeAccountCard';
 import { IntegrationsPanel } from '../components/Workbench/IntegrationsPanel';
 import { SOURCE_CATALOG } from '../types/connectors';
@@ -485,35 +482,6 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Icon map
-// ---------------------------------------------------------------------------
-
-const iconMap: Record<string, LucideIcon> = {
-  gmail: Mail,
-  gmail_imap: Mail,
-  gmail_api: Mail,
-  outlook: Mail,
-  slack: Hash,
-  imessage: MessageCircle,
-  whatsapp: PhoneCall,
-  gdrive: FolderOpen,
-  dropbox: Package,
-  notion: BookText,
-  obsidian: FileText,
-  apple_notes: StickyNote,
-  granola: FileText,
-  gcalendar: CalendarDays,
-  gcontacts: Contact,
-  apple_contacts: Contact,
-  upload: Upload,
-};
-
-const IconFor = ({ id, size = 18 }: { id: string; size?: number }) => {
-  const Ico = iconMap[id] ?? Link2;
-  return <Ico size={size} />;
-};
 
 // The Gmail card unifies the OAuth (`gmail`) and IMAP (`gmail_imap`) backend
 // connectors — both should resolve to the gmail_imap catalog entry so the
