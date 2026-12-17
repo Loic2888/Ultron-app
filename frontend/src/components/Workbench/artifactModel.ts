@@ -391,3 +391,37 @@ export function copyText(type: string, content: string): string {
 
 /** The id carried by a drag inside the app (never anything else). */
 export const ARTIFACT_DRAG = 'application/x-jarvis-artifact';
+
+/**
+ * The link of the newest publication of an artifact on Drive (any version): the
+ * public one if it was shared, else the owner's. Only safe Google links count.
+ */
+export function latestDriveLink(
+  drive: DrivePublication[] | undefined,
+): { url: string; public: boolean; version: number | null } | null {
+  const list = drive ?? [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const d = list[i];
+    if (!d) continue;
+    const shared = safeDriveUrl(d.share_link);
+    if (shared) return { url: shared, public: true, version: d.version };
+    const own = safeDriveUrl(d.url);
+    if (own) return { url: own, public: false, version: d.version };
+  }
+  return null;
+}
+
+/**
+ * What the "Publish on Drive" button asks a Claude Code window to do. Fixed text
+ * around the id, so nothing the artifact holds ever becomes an instruction. The
+ * window then goes through the usual cards (folder, file, sharing).
+ */
+export function publishPrompt(artifactId: string): string {
+  if (!ARTIFACT_ID.test(artifactId)) throw new Error('Not an artifact id.');
+  return (
+    `Publish the artifact ${artifactId} on my Google Drive so I can send the link to other people. ` +
+    `Call artifact_publish_prepare with id "${artifactId}" and share "anyone_with_link", ` +
+    'follow the steps it returns exactly (I will get a card for each one), ' +
+    'then give me the link Drive returns.'
+  );
+}
