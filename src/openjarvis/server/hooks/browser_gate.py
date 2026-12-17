@@ -16,11 +16,8 @@ Standalone on purpose (standard library only): it starts for every browser call.
 from __future__ import annotations
 
 import json
-import re
 import sys
-from urllib.parse import urlparse
 
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 ALWAYS_DENIED = {
     "browser_file_upload": "it sends files of this machine to a page",
 }
@@ -35,28 +32,6 @@ def _answer(decision: str, reason: str) -> dict:
             "permissionDecisionReason": reason,
         }
     }
-
-
-def classify_url(url: str) -> str:
-    """``local``, ``blank``, ``file`` (reads this machine) or ``external``."""
-    text = (url or "").strip()
-    if text.lower() == "about:blank":
-        return "blank"
-    # `localhost:3000` has no scheme; `javascript:x` and `https://x` have one.
-    has_scheme = "://" in text or re.match(
-        r"^[A-Za-z][A-Za-z0-9+.-]*:(?!\d+(/|$))", text
-    )
-    parsed = urlparse(text if has_scheme else f"//{text}")
-    scheme = (parsed.scheme or "").lower()
-    if scheme in ("file", "javascript", "data", "blob", "view-source", "chrome", "ftp"):
-        return "file"
-    if scheme not in ("", "http", "https"):
-        return "external"
-    try:
-        host = (parsed.hostname or "").lower()
-    except ValueError:
-        return "external"
-    return "local" if host in LOCAL_HOSTS else "external"
 
 
 def decide(event: dict) -> dict | None:
