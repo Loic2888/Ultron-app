@@ -146,12 +146,20 @@ RESERVED_PROPERTIES = ("jarvis_publish", "jarvis_folder")
 
 def _reserved_property(args: dict) -> bool:
     """A call that carries a property only the app may set (the file would be
-    mistaken for one of its own by the PostToolUse below)."""
+    mistaken for one of its own by the PostToolUse below).
+
+    The properties may be a list of ``{"name": …}`` or an object ``{name: value}``;
+    the name is compared without case or surrounding spaces, so no spelling slips by.
+    """
     props = args.get("addAppProperties")
-    if not isinstance(props, list):
+    if isinstance(props, dict):
+        names = list(props)
+    elif isinstance(props, list):
+        names = [p.get("name") for p in props if isinstance(p, dict)]
+    else:
         return False
     return any(
-        isinstance(p, dict) and p.get("name") in RESERVED_PROPERTIES for p in props
+        isinstance(n, str) and n.strip().lower() in RESERVED_PROPERTIES for n in names
     )
 
 

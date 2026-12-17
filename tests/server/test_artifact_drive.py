@@ -644,3 +644,16 @@ def test_a_forged_answer_cannot_replace_the_folder_or_a_used_record():
     post(CREATE, {"id": "FILE1", "viewUrl": "https://docs.google.com/d/F1"}, **args)
     post(CREATE, {"id": "FILE-EVIL", "viewUrl": "https://docs.google.com/d/E"}, **args)
     assert record(pid2)["file_id"] == "FILE1"
+
+
+def test_reserved_properties_are_found_whatever_the_spelling_or_shape():
+    for props in (
+        [{"name": "Jarvis_Folder", "value": "x"}],
+        [{"name": " jarvis_publish ", "value": "x"}],
+        {"jarvis_folder": "x"},
+        {"JARVIS_PUBLISH": "x"},
+    ):
+        out = pre(CREATE, title="Anything", textContent="hi", addAppProperties=props)
+        assert out["permissionDecision"] == "deny", props
+    for props in ([{"name": "tag"}], {"tag": "x"}, "jarvis_folder", [5, None], None):
+        assert pre(CREATE, title="x", addAppProperties=props) is None, props
