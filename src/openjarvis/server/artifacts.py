@@ -48,6 +48,10 @@ MAX_COLS = 100
 MAX_CELL = 2000
 IMPORT_EXTENSIONS = (".xlsx", ".csv")
 ID_RE = re.compile(r"^a-[0-9a-f]{12}$")
+FOLDER_RE = re.compile(r"^f-[0-9a-f]{8}$")
+MAX_FOLDERS = 50
+MAX_FOLDER_NAME = 60
+TRASH_DIR = ".jarvis-trash"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -195,6 +199,10 @@ def _public(meta: dict[str, Any]) -> dict[str, Any]:
         "size",
     )
     shown = {k: meta.get(k) for k in keys}
+    folder = meta.get("folder")
+    shown["folder"] = (
+        folder if isinstance(folder, str) and FOLDER_RE.match(folder) else None
+    )
     drive = meta.get("drive")
     shown["drive"] = drive if isinstance(drive, list) else []
     return shown
@@ -414,6 +422,130 @@ def read(artifact_id: str, version: Optional[int] = None) -> dict[str, Any]:
     except OSError:
         raise ArtifactError("This version is missing on disk.") from None
     return {**_public(meta), "shown_version": wanted, "content": content}
+
+
+# ---- folders and trash: tidying up by hand (the windows never touch these) ----------
+
+
+def _folders_path() -> Path:
+    return root() / ".folders.json"
+
+
+def _read_folders() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(_folders_path().read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("folders") if isinstance(data, dict) else None
+    return [
+        {
+            "id": f["id"],
+            "name": str(f.get("name") or ""),
+            "created_at": f.get("created_at"),
+        }
+        for f in items or []
+        if isinstance(f, dict)
+        and isinstance(f.get("id"), str)
+        and FOLDER_RE.match(f["id"])
+    ]
+
+
+def _write_folders(folders: list[dict[str, Any]]) -> None:
+    _write_atomic(_folders_path(), json.dumps({"folders": folders}))
+
+
+def _clean_folder_name(name: Any) -> str:
+    text = " ".join(_CONTROL.sub(" ", str(name or "")).split())[:MAX_FOLDER_NAME]
+    if not text:
+        raise ArtifactError("A folder needs a name.")
+    return text
+
+
+def list_folders() -> list[dict[str, Any]]:
+    return _read_folders()
+
+
+def create_folder(name: str) -> dict[str, Any]:
+    clean = _clean_folder_name(name)
+    with _locked():
+        folders = _read_folders()
+        if len(folders) >= MAX_FOLDERS:
+            raise ArtifactError(f"Too many folders (at most {MAX_FOLDERS}).")
+        if any(f["name"].casefold() == clean.casefold() for f in folders):
+            raise ArtifactError("A folder with this name already exists.")
+        folder = {
+            "id": f"f-{secrets.token_hex(4)}",
+            "name": clean,
+            "created_at": time.time(),
+        }
+        _write_folders(folders + [folder])
+    return folder
+
+
+def rename_folder(folder_id: str, name: str) -> dict[str, Any]:
+    clean = _clean_folder_name(name)
+    with _locked():
+        folders = _read_folders()
+        found = next((f for f in folders if f["id"] == folder_id), None)
+        if found is None:
+            raise ArtifactError("Unknown folder.")
+        if any(
+            f["id"] != folder_id and f["name"].casefold() == clean.casefold()
+            for f in folders
+        ):
+            raise ArtifactError("A folder with this name already exists.")
+        found["name"] = clean
+        _write_folders(folders)
+    return found
+
+
+def delete_folder(folder_id: str) -> int:
+    """Remove a folder; its artifacts go back to the top (none is deleted)."""
+    moved = 0
+    with _locked():
+        folders = _read_folders()
+        if not any(f["id"] == folder_id for f in folders):
+            raise ArtifactError("Unknown folder.")
+        _write_folders([f for f in folders if f["id"] != folder_id])
+        for path in root().iterdir():
+            if not ID_RE.fullmatch(path.name):
+                continue
+            try:
+                meta = _read_meta(path.name)
+            except ArtifactError:
+                continue
+            if meta.get("folder") == folder_id:
+                meta["folder"] = None
+                _write_atomic(path / "meta.json", json.dumps(meta))
+                moved += 1
+    return moved
+
+
+def set_folder(artifact_id: str, folder_id: Optional[str]) -> dict[str, Any]:
+    with _locked():
+        meta = _read_meta(artifact_id)
+        if folder_id is not None and not any(
+            f["id"] == folder_id for f in _read_folders()
+        ):
+            raise ArtifactError("Unknown folder.")
+        meta["folder"] = folder_id
+        _write_atomic(_dir(artifact_id) / "meta.json", json.dumps(meta))
+    return _public(meta)
+
+
+def trash(artifact_id: str) -> str:
+    """Move an artifact to ~/.jarvis-trash (recoverable), never remove it for good."""
+    with _locked():
+        _read_meta(artifact_id)  # unknown id: refused
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        target = Path.home() / TRASH_DIR / f"{stamp}-artifact-{artifact_id}"
+        n = 1
+        while target.exists():
+            n += 1
+            target = target.with_name(f"{stamp}-{n}-artifact-{artifact_id}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(_dir(artifact_id)), str(target))
+    return str(target)
 
 
 def purge_for_tests(artifact_id: str) -> None:  # pragma: no cover - test helper

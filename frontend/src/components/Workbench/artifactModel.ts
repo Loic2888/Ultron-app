@@ -336,3 +336,58 @@ export function driveLinkFor(
   }
   return null;
 }
+
+/** A folder of artifacts (one level, made by hand in the app). */
+export interface ArtifactFolder {
+  id: string;
+  name: string;
+  created_at: number | null;
+}
+
+/**
+ * Artifacts by folder. The ones with no folder, or with a folder that no longer
+ * exists, stay at the top: nothing is ever hidden by a broken folder id.
+ */
+export function groupByFolder<T extends { folder?: string | null }>(
+  items: T[],
+  folders: ArtifactFolder[],
+): { top: T[]; inFolder: Record<string, T[]> } {
+  const known = new Set(folders.map((f) => f.id));
+  const top: T[] = [];
+  const inFolder: Record<string, T[]> = Object.fromEntries(folders.map((f) => [f.id, [] as T[]]));
+  for (const item of items) {
+    if (item.folder && known.has(item.folder)) inFolder[item.folder].push(item);
+    else top.push(item);
+  }
+  return { top, inFolder };
+}
+
+const FILE_MIME: Record<ExportChoice['format'], string> = {
+  html: 'text/html',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  json: 'application/json',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+/** The file an artifact becomes when it is dragged out of the app or downloaded in one click. */
+export function mainFile(type: string): { format: ExportChoice['format']; mime: string; ext: string } | null {
+  const first = exportChoices(type)[0];
+  return first ? { format: first.format, mime: FILE_MIME[first.format], ext: first.format } : null;
+}
+
+/** `DownloadURL` drag data (`mime:name:url`): the name may not hold `:` or `/`. */
+export function downloadUrlData(mime: string, name: string, url: string): string {
+  return `${mime}:${name.replace(/[:/\\]/g, '-')}:${url}`;
+}
+
+/** What "Copy content" puts in the clipboard: the text itself, or tab-separated sheets (they paste as a table). */
+export function copyText(type: string, content: string): string {
+  if (type !== 'sheets') return content;
+  return parseSheets(content)
+    .map((sh) => [sh.name, sh.columns.join('\t'), ...sh.rows.map((r) => r.join('\t'))].join('\n'))
+    .join('\n\n');
+}
+
+/** The id carried by a drag inside the app (never anything else). */
+export const ARTIFACT_DRAG = 'application/x-jarvis-artifact';

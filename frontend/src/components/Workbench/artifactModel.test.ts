@@ -7,6 +7,10 @@ import {
   buildSrcdoc,
   artifactFromResult,
   csvTable,
+  copyText,
+  downloadUrlData,
+  groupByFolder,
+  mainFile,
   driveLinkFor,
   safeDriveUrl,
   exportChoices,
@@ -259,5 +263,44 @@ describe('links to Google Drive', () => {
     expect(driveLinkFor(drive, 3)).toBeNull();
     expect(driveLinkFor(undefined, 1)).toBeNull();
     expect(driveLinkFor([pub({ url: 'javascript:alert(1)' })], 1)).toBeNull();
+  });
+});
+
+describe('artifact folders', () => {
+  const folders = [
+    { id: 'f-1', name: 'Work', created_at: 1 },
+    { id: 'f-2', name: 'Home', created_at: 2 },
+  ];
+
+  it('groups by folder and keeps the strays at the top', () => {
+    const items = [
+      { id: 'a', folder: 'f-1' },
+      { id: 'b', folder: null },
+      { id: 'c' },
+      { id: 'd', folder: 'f-gone' }, // its folder no longer exists: never hidden
+      { id: 'e', folder: 'f-1' },
+    ];
+    const { top, inFolder } = groupByFolder(items, folders);
+    expect(top.map((x) => x.id)).toEqual(['b', 'c', 'd']);
+    expect(inFolder['f-1'].map((x) => x.id)).toEqual(['a', 'e']);
+    expect(inFolder['f-2']).toEqual([]);
+    expect(groupByFolder([], []).top).toEqual([]);
+  });
+
+  it('knows the file an artifact becomes when dragged out', () => {
+    expect(mainFile('markdown')).toEqual({ format: 'md', mime: 'text/markdown', ext: 'md' });
+    expect(mainFile('sheets')?.ext).toBe('xlsx');
+    expect(mainFile('html')?.mime).toBe('text/html');
+    expect(mainFile('nope')).toBeNull();
+  });
+
+  it('writes DownloadURL data with a name that holds no separator', () => {
+    expect(downloadUrlData('text/csv', 'a:b/c.csv', 'blob:x')).toBe('text/csv:a-b-c.csv:blob:x');
+  });
+
+  it('copies the text, or the sheets as tab-separated tables', () => {
+    expect(copyText('markdown', '# hi')).toBe('# hi');
+    const sheets = JSON.stringify({ sheets: [{ name: 'S1', columns: ['a', 'b'], rows: [['1', '2']] }] });
+    expect(copyText('sheets', sheets)).toBe('S1\na\tb\n1\t2');
   });
 });

@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -412,3 +413,150 @@ def test_only_the_six_tools_skip_the_approval_card():
         "mcp__artifacts__artifact_read",
         "mcp__artifacts__artifact_publish_prepare",
     }
+
+
+# ---- folders, move and trash ---------------------------------------------------------
+
+
+def test_folders_can_be_made_renamed_and_removed_without_losing_an_artifact():
+    a = artifacts.create("One", "markdown", "# 1")
+    b = artifacts.create("Two", "markdown", "# 2")
+    work = artifacts.create_folder("  Work  ")
+    assert work["name"] == "Work" and work["id"].startswith("f-")
+    assert artifacts.read(a["id"])["folder"] is None
+    assert artifacts.set_folder(a["id"], work["id"])["folder"] == work["id"]
+    artifacts.set_folder(b["id"], work["id"])
+    # a folder is a label: the content and the version are untouched
+    assert artifacts.read(a["id"])["content"] == "# 1"
+    artifacts.update(a["id"], "# 1b")
+    assert artifacts.read(a["id"])["folder"] == work["id"]  # an update keeps it
+    assert artifacts.rename_folder(work["id"], "Clients")["name"] == "Clients"
+    assert artifacts.delete_folder(work["id"]) == 2
+    assert artifacts.list_folders() == []
+    assert artifacts.read(a["id"])["folder"] is None
+    assert artifacts.read(a["id"])["content"] == "# 1b"
+
+
+def test_folder_rules():
+    first = artifacts.create_folder("Same")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.create_folder("same")  # no two folders with one name
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.create_folder("   ")
+    other = artifacts.create_folder("Other")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.rename_folder(other["id"], "SAME")
+    art = artifacts.create("A", "markdown", "x")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.set_folder(art["id"], "f-00000000")  # unknown folder
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.delete_folder("f-00000000")
+    assert artifacts.create_folder("x" * 200)["name"] == "x" * artifacts.MAX_FOLDER_NAME
+    assert first["id"] != other["id"]
+
+
+def test_too_many_folders(monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_FOLDERS", 2)
+    artifacts.create_folder("a")
+    artifacts.create_folder("b")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.create_folder("c")
+
+
+def test_a_broken_folder_file_means_no_folder_and_an_unknown_one_is_ignored():
+    art = artifacts.create("A", "markdown", "x")
+    (artifacts.root() / ".folders.json").write_text("not json")
+    assert artifacts.list_folders() == []
+    meta = artifacts.root() / art["id"] / "meta.json"
+    data = json.loads(meta.read_text())
+    data["folder"] = "../../etc"
+    meta.write_text(json.dumps(data))
+    assert artifacts.read(art["id"])["folder"] is None
+
+
+def test_the_trash_keeps_the_artifact_and_is_never_a_removal(tmp_path):
+    art = artifacts.create("Page", "markdown", "# keep")
+    moved = artifacts.trash(art["id"])
+    assert (Path(moved) / "meta.json").is_file()
+    assert (Path(moved) / "v1.md").read_text() == "# keep"
+    assert moved.startswith(str(Path.home() / ".jarvis-trash"))
+    assert all(m["id"] != art["id"] for m in artifacts.list_all())
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.read(art["id"])
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts.trash(art["id"])  # already gone
+
+
+def test_two_trashed_artifacts_never_collide():
+    one = artifacts.create("A", "markdown", "1")
+    paths = {artifacts.trash(one["id"])}
+    assert len(paths) == 1
+
+
+def test_routes_folders_move_and_delete_with_a_confirmation():
+    c, h = _client()
+    art = c.post(
+        "/v1/artifacts",
+        json={"title": "T", "type": "markdown", "content": "# t"},
+        headers=h,
+    ).json()
+    folder = c.post("/v1/artifact-folders", json={"name": "Reports"}, headers=h).json()
+    assert c.get("/v1/artifact-folders", headers=h).json()["folders"][0]["name"] == (
+        "Reports"
+    )
+    moved = c.put(
+        f"/v1/artifacts/{art['id']}/folder", json={"folder": folder["id"]}, headers=h
+    )
+    assert moved.json()["folder"] == folder["id"]
+    listed = c.get("/v1/artifacts", headers=h).json()["artifacts"]
+    assert listed[0]["folder"] == folder["id"]
+    back = c.put(f"/v1/artifacts/{art['id']}/folder", json={"folder": None}, headers=h)
+    assert back.json()["folder"] is None
+    bad = c.put(
+        f"/v1/artifacts/{art['id']}/folder", json={"folder": "f-ffffffff"}, headers=h
+    )
+    assert bad.status_code == 400
+    assert (
+        c.put(
+            f"/v1/artifact-folders/{folder['id']}", json={"name": "Done"}, headers=h
+        ).json()["name"]
+        == "Done"
+    )
+    # deleting needs the token from prepare-delete, once, for this artifact only
+    denied = c.post(f"/v1/artifacts/{art['id']}/delete", json={"token": "x"}, headers=h)
+    assert denied.status_code == 403
+    prep = c.post(f"/v1/artifacts/{art['id']}/prepare-delete", headers=h).json()
+    assert prep["summary"]["title"] == "T" and prep["summary"]["versions"] == 1
+    other = artifacts.create("Other", "markdown", "x")
+    wrong = c.post(
+        f"/v1/artifacts/{other['id']}/delete", json={"token": prep["token"]}, headers=h
+    )
+    assert wrong.status_code == 403  # a token is for one artifact
+    prep = c.post(f"/v1/artifacts/{art['id']}/prepare-delete", headers=h).json()
+    done = c.post(
+        f"/v1/artifacts/{art['id']}/delete", json={"token": prep["token"]}, headers=h
+    )
+    assert done.status_code == 200 and "artifact-" in done.json()["moved_to"]
+    again = c.post(
+        f"/v1/artifacts/{art['id']}/delete", json={"token": prep["token"]}, headers=h
+    )
+    assert again.status_code == 403  # single use
+    assert c.get(f"/v1/artifacts/{art['id']}", headers=h).status_code == 404
+    gone = c.delete(f"/v1/artifact-folders/{folder['id']}", headers=h)
+    assert gone.json() == {"moved": 0}
+    assert c.get("/v1/artifacts", headers=h).json()["artifacts"][0]["id"] == other["id"]
+
+
+def test_the_new_routes_need_the_gates():
+    c, _ = _client()
+    for method, url, body in (
+        ("get", "/v1/artifact-folders", None),
+        ("post", "/v1/artifact-folders", {"name": "x"}),
+        ("put", "/v1/artifact-folders/f-00000000", {"name": "x"}),
+        ("delete", "/v1/artifact-folders/f-00000000", None),
+        ("put", "/v1/artifacts/a-000000000000/folder", {"folder": None}),
+        ("post", "/v1/artifacts/a-000000000000/prepare-delete", None),
+        ("post", "/v1/artifacts/a-000000000000/delete", {"token": "x"}),
+    ):
+        res = getattr(c, method)(url, **({"json": body} if body is not None else {}))
+        assert res.status_code == 403, url
