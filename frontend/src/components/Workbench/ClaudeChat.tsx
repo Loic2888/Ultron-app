@@ -1,11 +1,12 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, FileText, Layers, Loader2, Paperclip, Send, Square, TerminalSquare, X } from 'lucide-react';
+import { Check, Cloud, FileText, Layers, Loader2, Send, Square, TerminalSquare, X } from 'lucide-react';
 
 import type { ChatKind, FileAttachment, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
 import { MAX_ATTACHMENTS, classify, textOrNull } from '../../lib/attachments';
-import { artifactFromResult, isArtifactTool } from './artifactModel';
+import { useArtifactDrive } from '../../lib/artifactLinks';
+import { artifactFromResult, isArtifactTool, latestDriveLink } from './artifactModel';
 import AskQuestionCard from './AskQuestionCard';
 import { jarvisAsk, parseQuestions, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
@@ -460,6 +461,9 @@ function ToolBlockView({ block }: { block: Extract<Block, { kind: 'tool' }> }) {
   // A page or a table made by the window: a button opens it in a tab.
   const artifact =
     isArtifactTool(block.name) && block.result && !block.result.isError ? artifactFromResult(block.result.text) : null;
+  // The Drive link of that artifact, once a window has published it.
+  const drive = latestDriveLink(useArtifactDrive(artifact?.id ?? null));
+  const [copied, setCopied] = useState(false);
   // The diff (Monaco) is only built once the card is opened.
   const [opened, setOpened] = useState(false);
   return (
@@ -492,6 +496,40 @@ function ToolBlockView({ block }: { block: Extract<Block, { kind: 'tool' }> }) {
           >
             <Layers size={12} /> Open
           </button>
+        )}
+        {artifact && drive && (
+          <>
+            <button
+              type="button"
+              className="metal-btn shrink-0 flex items-center gap-1"
+              style={{ padding: '0.1rem 0.45rem' }}
+              title={drive.public ? 'Copy the Drive link: anyone with it can read the file' : 'Copy the Drive link: only you can open it'}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                navigator.clipboard
+                  .writeText(drive.url)
+                  .then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1500);
+                  })
+                  .catch(() => undefined);
+              }}
+            >
+              <Cloud size={12} /> {copied ? 'Copied' : 'Copy link'}
+            </button>
+            <a
+              className="metal-btn shrink-0"
+              style={{ padding: '0.1rem 0.45rem' }}
+              href={drive.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open the file on Google Drive"
+              onClick={(e) => e.stopPropagation()}
+            >
+              Drive
+            </a>
+          </>
         )}
         {running ? (
           <Loader2 size={12} className="animate-spin" aria-label="Running" />
