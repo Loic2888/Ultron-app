@@ -210,6 +210,36 @@ def _from_app_hook(req: dict[str, Any]) -> bool:
     )
 
 
+ASK_TOOL = "AskUserQuestion"
+MAX_ANSWER = 2000
+
+
+def check_answers(tool_input: Any, answers: Any) -> dict[str, str]:
+    """The answers to the questions of ``AskUserQuestion``, checked against them.
+
+    Every question must be answered, under its exact text, with plain text: the
+    owner's words (a listed option or their own). Nothing else is ever added to
+    the call, so this cannot be used to rewrite the arguments of another tool.
+    """
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    texts = [
+        q["question"]
+        for q in questions or []
+        if isinstance(q, dict) and isinstance(q.get("question"), str)
+    ]
+    if not texts or not isinstance(answers, dict):
+        raise ValueError("These are not answers to this question.")
+    clean: dict[str, str] = {}
+    for text in texts:
+        value = answers.get(text)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Every question needs an answer.")
+        clean[text] = value.strip()[:MAX_ANSWER]
+    if set(answers) - set(texts):
+        raise ValueError("These are not answers to this question.")
+    return clean
+
+
 def pr_gate_settings() -> dict[str, Any]:
     """Settings of the hooks imposed in code on every Claude Code window.
 
@@ -945,11 +975,26 @@ class Session:
         self._schedule_idle()
 
     async def decide(
-        self, request_id: str, allow: bool, message: Optional[str] = None
+        self,
+        request_id: str,
+        allow: bool,
+        message: Optional[str] = None,
+        answers: Optional[dict[str, str]] = None,
     ) -> None:
-        item = self.pending.pop(request_id, None)
+        item = self.pending.get(request_id)
         if item is None:
             raise HTTPException(status_code=404, detail="No such pending request")
+        given: Optional[dict[str, str]] = None
+        if answers is not None and allow:
+            if item.get("tool_name") != ASK_TOOL:
+                raise HTTPException(
+                    status_code=400, detail="This request takes no answers."
+                )
+            try:
+                given = check_answers(item.get("input"), answers)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        self.pending.pop(request_id, None)
         if allow and self.kind == "jarvis":
             # Remember the owner's Accept for exactly this call; the tool
             # endpoint refuses sensitive actions without it.
@@ -964,10 +1009,10 @@ class Session:
             repo=self.cwd,
         )
         if allow:
-            response: dict[str, Any] = {
-                "behavior": "allow",
-                "updatedInput": item.get("input") or {},
-            }
+            updated = dict(item.get("input") or {})
+            if given is not None:
+                updated["answers"] = given
+            response: dict[str, Any] = {"behavior": "allow", "updatedInput": updated}
         else:
             response = {"behavior": "deny", "message": message or "Refused by the user"}
         await self._reply(request_id, response)
@@ -1223,6 +1268,8 @@ class DecideBody(BaseModel):
     request_id: str
     allow: bool
     message: Optional[str] = None
+    # Only for AskUserQuestion: {question text: the owner's answer}.
+    answers: Optional[dict[str, str]] = None
 
 
 class ModeBody(BaseModel):
@@ -1358,7 +1405,9 @@ def create_claude_router() -> APIRouter:
     @router.post("/v1/claude/sessions/{sid}/decision")
     async def decide(request: Request, sid: str, body: DecideBody) -> dict[str, Any]:
         guard(request)
-        await _get(request, sid).decide(body.request_id, body.allow, body.message)
+        await _get(request, sid).decide(
+            body.request_id, body.allow, body.message, body.answers
+        )
         return {"ok": True}
 
     @router.post("/v1/claude/sessions/{sid}/interrupt")

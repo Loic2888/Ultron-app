@@ -6,7 +6,8 @@ import { Check, FileText, Layers, Loader2, Paperclip, Send, Square, TerminalSqua
 import type { ChatKind, FileAttachment, ImageAttachment, PendingApproval } from '../../lib/claudeApi';
 import { MAX_ATTACHMENTS, classify, textOrNull } from '../../lib/attachments';
 import { artifactFromResult, isArtifactTool } from './artifactModel';
-import { jarvisAsk, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
+import AskQuestionCard from './AskQuestionCard';
+import { jarvisAsk, parseQuestions, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { useWorkspace } from './workspaceStore';
 import { rememberFor, withRemembered } from './customRules';
@@ -195,7 +196,19 @@ export default function ClaudeChat({
         </div>
       </div>
 
-      {model.approvals.map((a) => (
+      {model.approvals.map((a) => {
+        const questions = parseQuestions(a.tool_name, a.input);
+        if (questions) {
+          return (
+            <AskQuestionCard
+              key={a.request_id}
+              questions={questions}
+              onSubmit={(answers) => decide(chatKey, a.request_id, true, answers)}
+              onSkip={() => decide(chatKey, a.request_id, false, undefined, 'The user chose not to answer this question.')}
+            />
+          );
+        }
+        return (
         <ApprovalCard
           key={a.request_id}
           approval={a}
@@ -213,7 +226,8 @@ export default function ClaudeChat({
               : undefined
           }
         />
-      ))}
+        );
+      })}
 
       {chat.error && (
         <div role="alert" className="shrink-0 px-4 py-1.5 text-xs" style={{ color: 'var(--color-error)', background: '#0a0c0e' }}>

@@ -300,7 +300,14 @@ describe('using a chat', () => {
 
   it('sends the answer to an approval', async () => {
     expect(await useClaude.getState().decide('k1', 'r1', true)).toBe(true);
-    expect(m.decide).toHaveBeenCalledWith('s1', 'r1', true);
+    expect(m.decide).toHaveBeenCalledWith('s1', 'r1', true, undefined, undefined);
+  });
+
+  it('sends the answers to a question, or a refusal with its message', async () => {
+    expect(await useClaude.getState().decide('k1', 'r2', true, { 'Which color?': 'Blue' })).toBe(true);
+    expect(m.decide).toHaveBeenCalledWith('s1', 'r2', true, { 'Which color?': 'Blue' }, undefined);
+    expect(await useClaude.getState().decide('k1', 'r3', false, undefined, 'Not now')).toBe(true);
+    expect(m.decide).toHaveBeenCalledWith('s1', 'r3', false, undefined, 'Not now');
   });
 
   it('reports a failed answer so the buttons can be used again', async () => {

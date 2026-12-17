@@ -72,6 +72,21 @@ for line in sys.stdin:
         resp = reply["response"]["response"]
         out({{"type": "assistant", "message": {{"role": "assistant", "content": [
             {{"type": "text", "text": "art " + resp["behavior"]}}]}}}})
+    elif "ask me" in text:
+        out({{"type": "control_request", "request_id": "r1", "request": {{
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+            "display_name": "AskUserQuestion", "input": {{"questions": [
+                {{"question": "Which color?", "header": "Color", "multiSelect": False,
+                  "options": [{{"label": "Red", "description": "r"}},
+                              {{"label": "Blue", "description": "b"}}]}},
+                {{"question": "Which sizes?", "header": "Size", "multiSelect": True,
+                  "options": [{{"label": "S", "description": "s"}},
+                              {{"label": "L", "description": "l"}}]}}]}}}}}})
+        reply = json.loads(sys.stdin.readline())
+        resp = reply["response"]["response"]
+        got = json.dumps(resp.get("updatedInput", {{}}).get("answers"), sort_keys=True)
+        out({{"type": "assistant", "message": {{"role": "assistant", "content": [
+            {{"type": "text", "text": "asked " + resp["behavior"] + " " + got}}]}}}})
     elif "tool" in text:
         out({{"type": "control_request", "request_id": "r1", "request": {{
             "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
@@ -667,6 +682,80 @@ class TestApprovals:
         )
         assert any(e.get("kind") == "approval_resolved" and e["allow"] for e in evs)
 
+    def _ask_questions(self, a, home):
+        sid = _new(a, home)["id"]
+        a.call("POST", f"/v1/claude/sessions/{sid}/message", json={"text": "ask me"})
+        evs = a.wait(sid, lambda e: any(x.get("kind") == "approval" for x in e))
+        return sid, next(e for e in evs if e.get("kind") == "approval")
+
+    def test_a_question_is_answered_with_the_owners_words(self, home, fake_claude, api):
+        a = api()
+        sid, ask = self._ask_questions(a, home)
+        assert ask["tool_name"] == "AskUserQuestion"
+        assert len(ask["input"]["questions"]) == 2
+        res = a.call(
+            "POST",
+            f"/v1/claude/sessions/{sid}/decision",
+            json={
+                "request_id": ask["request_id"],
+                "allow": True,
+                "answers": {"Which color?": "Blue", "Which sizes?": "S, my own size"},
+            },
+        )
+        assert res.status_code == 200
+        evs = a.wait(sid, _is_result)
+        said = [
+            b["text"]
+            for e in evs
+            if e["type"] == "assistant"
+            for b in e["message"]["content"]
+            if b.get("type") == "text"
+        ]
+        assert any(
+            t
+            == 'asked allow {"Which color?": "Blue", "Which sizes?": "S, my own size"}'
+            for t in said
+        )
+
+    def test_bad_answers_are_refused_and_the_question_stays_open(
+        self, home, fake_claude, api
+    ):
+        a = api()
+        sid, ask = self._ask_questions(a, home)
+        url = f"/v1/claude/sessions/{sid}/decision"
+        rid = ask["request_id"]
+        for bad in (
+            {"Which color?": "Blue"},  # one question left unanswered
+            {"Which color?": "Blue", "Which sizes?": "  "},
+            {"Which color?": "Blue", "Which sizes?": "S", "Extra": "x"},
+            {},
+        ):
+            res = a.call(
+                "POST", url, json={"request_id": rid, "allow": True, "answers": bad}
+            )
+            assert res.status_code == 400, bad
+        pending = a.call("GET", f"/v1/claude/sessions/{sid}").json()["pending"]
+        assert [p["request_id"] for p in pending] == [rid]  # still waiting
+        # skipping is a refusal, with no answers needed
+        res = a.call("POST", url, json={"request_id": rid, "allow": False})
+        assert res.status_code == 200
+
+    def test_answers_cannot_rewrite_another_tool(self, home, fake_claude, api):
+        a = api()
+        sid, ask = self._ask(a, home)  # a Bash request
+        res = a.call(
+            "POST",
+            f"/v1/claude/sessions/{sid}/decision",
+            json={
+                "request_id": ask["request_id"],
+                "allow": True,
+                "answers": {"command": "rm -rf ~"},
+            },
+        )
+        assert res.status_code == 400
+        pending = a.call("GET", f"/v1/claude/sessions/{sid}").json()["pending"]
+        assert [p["request_id"] for p in pending] == [ask["request_id"]]
+
     def test_refuse_blocks_the_tool(self, home, fake_claude, api):
         a = api()
         sid, ask = self._ask(a, home)
@@ -1121,3 +1210,19 @@ def test_only_the_text_of_the_apps_own_hook_counts_for_the_phone():
     assert cr._from_app_hook({**ok, "decision_reason_hook_source": "user"}) is False
     assert cr._from_app_hook({**ok, "decision_reason": "  "}) is False
     assert cr._from_app_hook({}) is False
+
+
+def test_check_answers_keeps_only_text_and_clips_it():
+    from openjarvis.server import claude_routes as cr
+
+    ask = {"questions": [{"question": "Q1"}, {"question": "Q2"}, "junk", {"x": 1}]}
+    assert cr.check_answers(ask, {"Q1": " a ", "Q2": "b" * 5000}) == {
+        "Q1": "a",
+        "Q2": "b" * cr.MAX_ANSWER,
+    }
+    for bad_input in (None, {}, {"questions": []}, {"questions": "x"}):
+        with pytest.raises(ValueError):
+            cr.check_answers(bad_input, {"Q1": "a"})
+    for bad_answers in (None, "x", [], {"Q1": 5, "Q2": "b"}, {"Q1": "a"}):
+        with pytest.raises(ValueError):
+            cr.check_answers(ask, bad_answers)
