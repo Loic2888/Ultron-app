@@ -49,11 +49,16 @@ export function subscribe(onChange: () => void): () => void {
   };
 }
 
+const noSubscribe = (): (() => void) => () => undefined;
+
+/** A card that is not an artifact card (Bash, Read…) must not start the reading. */
+export const subscriberFor = (id: string | null) => (id ? subscribe : noSubscribe);
+
 export const linksOf = (id: string | null): DrivePublication[] | undefined => (id ? links[id] : undefined);
 
 /** The Drive publications of one artifact (undefined while none, or not read yet). */
 export function useArtifactDrive(id: string | null): DrivePublication[] | undefined {
-  return useSyncExternalStore(subscribe, () => linksOf(id), () => undefined);
+  return useSyncExternalStore(subscriberFor(id), () => linksOf(id), () => undefined);
 }
 
 /** Forget everything (tests only). */

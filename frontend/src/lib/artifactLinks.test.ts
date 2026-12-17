@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { linksOf, resetArtifactLinks, subscribe } from './artifactLinks';
+import { linksOf, resetArtifactLinks, subscribe, subscriberFor } from './artifactLinks';
 
 const m = vi.hoisted(() => ({ listArtifacts: vi.fn() }));
 vi.mock('./artifactsApi', () => m);
@@ -86,5 +86,17 @@ describe('the Drive links shared by the cards of the chat', () => {
     await vi.advanceTimersByTimeAsync(15000);
     expect(m.listArtifacts.mock.calls.length).toBe(calls);
     stop();
+  });
+
+  it('does not read at all for a card that is not an artifact card', async () => {
+    m.listArtifacts.mockResolvedValue([]);
+    const stop = subscriberFor(null)(() => undefined);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(m.listArtifacts).not.toHaveBeenCalled();
+    stop();
+    const real = subscriberFor('a-1')(() => undefined);
+    await flush();
+    expect(m.listArtifacts).toHaveBeenCalledTimes(1);
+    real();
   });
 });
