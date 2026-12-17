@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
 
 import {
@@ -25,6 +25,7 @@ export default function AskQuestionCard({
 }) {
   const [choices, setChoices] = useState<AskChoice[]>(() => questions.map(() => emptyChoice()));
   const [busy, setBusy] = useState(false);
+  const uid = useId(); // radio groups are named per card: two open cards must not share one
 
   const change = (i: number, next: (c: AskChoice) => AskChoice) =>
     setChoices((cur) => cur.map((c, j) => (j === i ? next(c) : c)));
@@ -54,7 +55,7 @@ export default function AskQuestionCard({
       <div className="mb-2 flex max-h-[360px] flex-col gap-3 overflow-y-auto pr-1">
         {questions.map((q, i) => {
           const c = choices[i];
-          const group = `ask-${i}`;
+          const group = `${uid}-ask-${i}`;
           const Input = q.multiSelect ? 'checkbox' : 'radio';
           return (
             <fieldset key={q.question} className="flex flex-col gap-1" disabled={busy}>
@@ -92,7 +93,7 @@ export default function AskQuestionCard({
                   <span style={{ color: 'var(--color-text)' }}>
                     {o.label}
                     {o.description && (
-                      <span className="block" style={{ color: 'var(--color-text-tertiary)' }}>{o.description}</span>
+                      <span className="block" style={{ color: 'var(--color-text-secondary)' }}>{o.description}</span>
                     )}
                   </span>
                 </label>
