@@ -2336,6 +2336,69 @@ class TestRelayMode:
         assert any("Fixed on disk." in t and "a.py" in t for t in texts)
         assert "Lance les tests" in texts[-1]
 
+    def test_an_empty_new_tab_never_shows_another_conversation_from_disk(
+        self, repos, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(pb.Path, "home", staticmethod(lambda: tmp_path))
+        folder = (
+            tmp_path / ".claude" / "projects" / pb.project_dir_name("/r/ultron-app")
+        )
+        folder.mkdir(parents=True)
+        old = [
+            {"type": "user", "message": {"role": "user", "content": "before"}},
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "PREVIOUS conversation."}],
+                },
+            },
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "[Request interrupted by user]"}
+                    ],
+                },
+            },
+        ]
+        (folder / "previous.jsonl").write_text("\n".join(json.dumps(x) for x in old))
+        monkeypatch.setattr(
+            FakeScreen,
+            "OPEN",
+            [
+                {
+                    "path": "/r/ultron-app",
+                    "name": "ultron-app",
+                    "claude_chats": [{"chat": "c-new", "session": "fresh"}],
+                }
+            ],
+        )
+
+        async def go(resume):
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            win = FakeWindow(cwd="/r/ultron-app")
+            win.id = "fresh"
+            win.busy = False
+            win.claude_session_id = resume
+            pb.manager_of(bridge.app).sessions[win.id] = win
+            await bridge.handle_update(msg("/repo ultron-app"))
+            offers = list(bridge.offers.values())
+            texts = fake.sent()
+            await end(bridge)
+            return texts, offers
+
+        texts, offers = asyncio.run(go(None))  # a tab just opened with "+"
+        assert not any("PREVIOUS" in t for t in texts) and offers == []
+        assert any("no answer yet" in t for t in texts)
+        # the same tab resuming that very conversation: its text (the interruption
+        # marker is not a new message), shown for information, button to its tab
+        texts, offers = asyncio.run(go("previous"))
+        assert any("PREVIOUS conversation." in t for t in texts)
+        assert [o.chat for o in offers] == ["c-new"]
+
     def test_repo_with_a_resumed_window_without_result_shows_its_last_text(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()

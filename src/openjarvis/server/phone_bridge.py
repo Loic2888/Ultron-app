@@ -964,14 +964,20 @@ class PhoneBridge:
         return found[-1] if found else None
 
     @staticmethod
-    def _disk_conversation(path: str):
-        """The repo's newest conversation on disk, as (stand-in window, events).
+    def _disk_conversation(path: str, session_id: str = ""):
+        """A conversation of the repo on disk, as (stand-in window, events).
+
+        The one of *session_id* (what a window resumed), else the newest one.
 
         ``claude`` keeps every conversation in ``~/.claude/projects/<repo>/<id>.jsonl``:
         it is there even when the server was restarted and no window is open."""
         folder = Path.home() / ".claude" / "projects" / project_dir_name(path)
         try:
-            files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+            if session_id:
+                only = folder / f"{Path(session_id).name}.jsonl"
+                files = [only] if only.is_file() else []
+            else:
+                files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
         except OSError:
             return None, []
         if not files:
@@ -988,19 +994,25 @@ class PhoneBridge:
 
     @staticmethod
     def _is_prompt(event: dict) -> bool:
-        """A message of the owner (not a tool result, which is also a "user" event)."""
+        """A message of the owner (not a tool result, which is also a "user" event,
+        nor the marker `claude` writes when a turn is interrupted)."""
         if event.get("type") == "jarvis":
             return event.get("kind") == "user_message"
         if event.get("type") != "user":
             return False
         content = (event.get("message") or {}).get("content")
-        if isinstance(content, str):
-            return bool(content.strip())
+        texts = (
+            [content]
+            if isinstance(content, str)
+            else [
+                str(b.get("text", ""))
+                for b in content or []
+                if isinstance(b, dict) and b.get("type") == "text"
+            ]
+        )
         return any(
-            isinstance(b, dict)
-            and b.get("type") == "text"
-            and str(b.get("text", "")).strip()
-            for b in content or []
+            t.strip() and not t.strip().startswith("[Request interrupted")
+            for t in texts
         )
 
     async def _catch_up(self, path: str, name: str) -> None:
@@ -1010,10 +1022,14 @@ class PhoneBridge:
         restart) from the conversation file on disk."""
         window = self._window_of(path)
         events = list(window.events) if window is not None else []
+        from_disk = False
         if not any(e.get("type") in ("assistant", "result") for e in events):
-            disk, past = self._disk_conversation(path)
-            if disk is not None and (window is None or not window.busy):
-                window, events = window or disk, past
+            if window is None:  # no window at all: the repo's newest conversation
+                window, events = self._disk_conversation(path)
+                from_disk = window is not None
+            elif not window.busy and getattr(window, "claude_session_id", None):
+                # a resumed window: only the conversation it resumed, never another
+                _, events = self._disk_conversation(path, window.claude_session_id)
         if window is None:  # no conversation yet: the first message will open one
             return
         if window.busy:
@@ -1061,7 +1077,7 @@ class PhoneBridge:
         else:
             result = events[last]
         chat = ""
-        for repo in await self._open_repos_full():
+        for repo in [] if from_disk else await self._open_repos_full():
             if repo.get("path") != path:
                 continue
             for tab in repo.get("claude_chats") or []:
