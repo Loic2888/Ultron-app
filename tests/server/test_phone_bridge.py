@@ -2211,6 +2211,29 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_repo_shows_the_last_answer_and_next_step_of_an_existing_window(
+        self, repos
+    ):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            # a window that already answered before the robot knew about it
+            win = FakeWindow(cwd="/r/ultron-app")
+            win.id = "old"
+            win.busy = False
+            await win.push(
+                USER, edit("/r/ultron-app/a.py"), said("Fixed."), done("Fixed it.")
+            )
+            pb.manager_of(bridge.app).sessions[win.id] = win
+            await bridge.handle_update(msg("/repo ultron-app"))
+            texts = fake.sent()
+            assert any("Now on ultron-app" in t for t in texts)
+            assert any("Fixed it." in t and "a.py" in t for t in texts)
+            assert "Lance les tests" in texts[-1]
+            await end(bridge)
+
+        asyncio.run(go())
+
     def test_new_is_not_undone_by_going_back_and_forth(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()

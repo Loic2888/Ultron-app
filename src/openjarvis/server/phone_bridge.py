@@ -946,6 +946,85 @@ class PhoneBridge:
             sent = await self._say_safe(last["body"], buttons, last.get("tail", ""))
             if buttons and sent is not None:
                 offer.message_id = (sent or {}).get("message_id")
+        elif replay:  # nothing kept (restart, first visit): read it from the window
+            await self._catch_up(path, name)
+
+    def _window_of(self, path: str):
+        """The most recent Claude Code window of that repo known to the server."""
+        mgr = getattr(self.app.state, "claude_manager", None)
+        sessions = list(getattr(mgr, "sessions", {}).values()) if mgr else []
+        found = [
+            w
+            for w in sessions
+            if getattr(w, "kind", "") == "code" and not w.closed and str(w.cwd) == path
+        ]
+        return found[-1] if found else None
+
+    async def _catch_up(self, path: str, name: str) -> None:
+        """Back on a repo nothing was relayed for: its last answer and next step."""
+        window = self._window_of(path)
+        if window is None:  # no window yet: the first message will open one
+            return
+        events = list(window.events)
+        end = next(
+            (
+                i
+                for i in range(len(events) - 1, -1, -1)
+                if events[i].get("type") == "result"
+            ),
+            None,
+        )
+        if end is None:
+            state = "still working" if window.busy else "no answer yet"
+            await self._say_safe(f"📂 {name}: {state}.")
+            return
+        texts: list[str] = []
+        files: list[str] = []
+        for event in reversed(events[:end]):  # back to the message that began the turn
+            if event.get("type") == "result" or (
+                event.get("type") == "jarvis" and event.get("kind") == "user_message"
+            ):
+                break
+            if event.get("type") != "assistant":
+                continue
+            for block in (event.get("message") or {}).get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and str(block.get("text", "")).strip():
+                    texts.insert(0, str(block["text"]).strip())
+                elif (
+                    block.get("type") == "tool_use" and block.get("name") in EDIT_TOOLS
+                ):
+                    args = (
+                        block.get("input")
+                        if isinstance(block.get("input"), dict)
+                        else {}
+                    )
+                    edited = args.get("file_path") or args.get("notebook_path")
+                    if isinstance(edited, str) and edited:
+                        rel = self._relative(edited, window.cwd)
+                        if rel not in files:
+                            files.append(rel)
+        chat = ""
+        for repo in await self._open_repos_full():
+            if repo.get("path") == path and repo.get("claude_chats"):
+                chat = str(repo["claude_chats"][0].get("chat") or "")
+        turn = _Turn(chat=chat)
+        turn.suggestion = self.suggestions.get(window.id, "")
+        await self._send_window_answer(window, name, events[end], turn, texts, files)
+
+    async def _open_repos_full(self) -> list[dict]:
+        screen = getattr(self.app.state, "jarvis_bridge", None)
+        if screen is None:
+            return []
+        try:
+            outcome = await screen.call("list_workspace", {})
+        except Exception:  # noqa: BLE001
+            return []
+        repos = (
+            (outcome.get("result") or {}).get("repos") if outcome.get("ok") else None
+        )
+        return [r for r in repos or [] if isinstance(r, dict)]
 
     def _known_window(self, path: str):
         """The open window of that repo that this bridge started, if any."""
@@ -1425,6 +1504,20 @@ class PhoneBridge:
                 f'📂 {name} finished ({head}). Say "go to {name}" to see it.'
             )
             return
+        await self._deliver(window, name, path, body, head, answer, files, turn)
+
+    async def _deliver(
+        self,
+        window,
+        name: str,
+        path: str,
+        body: str,
+        head: str,
+        answer: str,
+        files: list[str],
+        turn: _Turn,
+    ) -> None:
+        """Send a window's answer with its "Suite recommandée" and remember it."""
         seq = turn.seq
         if self._relay_full():  # nothing will be sent: do not spend a request
             tail, offer = "", None
