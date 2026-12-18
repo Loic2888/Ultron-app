@@ -1007,8 +1007,13 @@ class PhoneBridge:
                             files.append(rel)
         chat = ""
         for repo in await self._open_repos_full():
-            if repo.get("path") == path and repo.get("claude_chats"):
-                chat = str(repo["claude_chats"][0].get("chat") or "")
+            if repo.get("path") != path:
+                continue
+            for tab in repo.get("claude_chats") or []:
+                # only the tab of the window whose answer is shown: the "Yes"
+                # button must write into that one
+                if tab.get("session") and tab.get("session") == window.id:
+                    chat = str(tab.get("chat") or "")
         turn = _Turn(chat=chat)
         turn.suggestion = self.suggestions.get(window.id, "")
         await self._send_window_answer(window, name, events[end], turn, texts, files)

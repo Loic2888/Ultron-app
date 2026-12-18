@@ -116,6 +116,7 @@ export async function executeCommand(
               .filter((t) => t.kind === 'claude' && t.chat)
               .map((t) => ({
                 chat: t.chat,
+                session: chats[t.chat as string]?.sessionId ?? null,
                 title: t.title,
                 busy: chats[t.chat as string]?.model.busy ?? false,
               })),
