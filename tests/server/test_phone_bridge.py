@@ -2284,6 +2284,84 @@ class TestRelayMode:
         fake, offers = asyncio.run(go(False))
         assert offers == [] and "demandez-la à Ultron" in fake.sent()[-1]
 
+    def test_repo_reads_the_conversation_on_disk_when_no_window_has_it(
+        self, repos, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(pb.Path, "home", staticmethod(lambda: tmp_path))
+        folder = (
+            tmp_path / ".claude" / "projects" / pb.project_dir_name("/r/ultron-app")
+        )
+        folder.mkdir(parents=True)
+        lines = [
+            {"type": "user", "message": {"role": "user", "content": "fix it"}},
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Edit",
+                            "input": {"file_path": "/r/ultron-app/a.py"},
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "content": "ok"}],
+                },
+            },
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Fixed on disk."}],
+                },
+            },
+        ]
+        (folder / "abc.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            await bridge.handle_update(msg("/repo ultron-app"))
+            texts = fake.sent()
+            await end(bridge)
+            return texts
+
+        texts = asyncio.run(go())
+        assert any("Fixed on disk." in t and "a.py" in t for t in texts)
+        assert "Lance les tests" in texts[-1]
+
+    def test_repo_with_a_resumed_window_without_result_shows_its_last_text(self, repos):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            win = FakeWindow(cwd="/r/ultron-app")
+            win.id = "resumed"
+            win.busy = False
+            # what a resumed conversation replays: messages, never a "result"
+            await win.push(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": "go"},
+                    "replayed": True,
+                },
+                {**said("Earlier answer."), "replayed": True},
+            )
+            pb.manager_of(bridge.app).sessions[win.id] = win
+            await bridge.handle_update(msg("/repo ultron-app"))
+            texts = fake.sent()
+            await end(bridge)
+            return texts
+
+        texts = asyncio.run(go())
+        assert any("Earlier answer." in t for t in texts)
+        assert not any("no answer yet" in t for t in texts)
+
     def test_new_is_not_undone_by_going_back_and_forth(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()

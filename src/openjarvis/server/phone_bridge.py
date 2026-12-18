@@ -55,6 +55,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Mapping, Optional
 
 import httpx
@@ -76,6 +77,8 @@ from openjarvis.server.claude_routes import (
     find_claude,
     make_session,
     manager_of,
+    project_dir_name,
+    transcript_events,
 )
 from openjarvis.server.jarvis_routes import NoScreen, find_folders, find_repos
 
@@ -960,13 +963,63 @@ class PhoneBridge:
         ]
         return found[-1] if found else None
 
+    @staticmethod
+    def _disk_conversation(path: str):
+        """The repo's newest conversation on disk, as (stand-in window, events).
+
+        ``claude`` keeps every conversation in ``~/.claude/projects/<repo>/<id>.jsonl``:
+        it is there even when the server was restarted and no window is open."""
+        folder = Path.home() / ".claude" / "projects" / project_dir_name(path)
+        try:
+            files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+        except OSError:
+            return None, []
+        if not files:
+            return None, []
+        window = SimpleNamespace(
+            id=f"disk:{files[-1].stem}",
+            cwd=path,
+            pending={},
+            busy=False,
+            closed=False,
+            kind="code",
+        )
+        return window, transcript_events(files[-1])
+
+    @staticmethod
+    def _is_prompt(event: dict) -> bool:
+        """A message of the owner (not a tool result, which is also a "user" event)."""
+        if event.get("type") == "jarvis":
+            return event.get("kind") == "user_message"
+        if event.get("type") != "user":
+            return False
+        content = (event.get("message") or {}).get("content")
+        if isinstance(content, str):
+            return bool(content.strip())
+        return any(
+            isinstance(b, dict)
+            and b.get("type") == "text"
+            and str(b.get("text", "")).strip()
+            for b in content or []
+        )
+
     async def _catch_up(self, path: str, name: str) -> None:
-        """Back on a repo nothing was relayed for: its last answer and next step."""
+        """Back on a repo nothing was relayed for: its last answer and next step.
+
+        From the open window; failing that (or when it has nothing yet, as after a
+        restart) from the conversation file on disk."""
         window = self._window_of(path)
-        if window is None:  # no window yet: the first message will open one
+        events = list(window.events) if window is not None else []
+        if not any(e.get("type") in ("assistant", "result") for e in events):
+            disk, past = self._disk_conversation(path)
+            if disk is not None and (window is None or not window.busy):
+                window, events = window or disk, past
+        if window is None:  # no conversation yet: the first message will open one
             return
-        events = list(window.events)
-        end = next(
+        if window.busy:
+            await self._say_safe(f"📂 {name}: still working.")
+            return
+        last = next(
             (
                 i
                 for i in range(len(events) - 1, -1, -1)
@@ -974,16 +1027,11 @@ class PhoneBridge:
             ),
             None,
         )
-        if end is None:
-            state = "still working" if window.busy else "no answer yet"
-            await self._say_safe(f"📂 {name}: {state}.")
-            return
+        end = len(events) if last is None else last
         texts: list[str] = []
         files: list[str] = []
         for event in reversed(events[:end]):  # back to the message that began the turn
-            if event.get("type") == "result" or (
-                event.get("type") == "jarvis" and event.get("kind") == "user_message"
-            ):
+            if event.get("type") == "result" or self._is_prompt(event):
                 break
             if event.get("type") != "assistant":
                 continue
@@ -1005,6 +1053,13 @@ class PhoneBridge:
                         rel = self._relative(edited, window.cwd)
                         if rel not in files:
                             files.append(rel)
+        if last is None:  # a resumed conversation keeps no "result": make one
+            if not texts:
+                await self._say_safe(f"📂 {name}: no answer yet.")
+                return
+            result = {"type": "result", "subtype": "success", "is_error": False}
+        else:
+            result = events[last]
         chat = ""
         for repo in await self._open_repos_full():
             if repo.get("path") != path:
@@ -1016,7 +1071,7 @@ class PhoneBridge:
                     chat = str(tab.get("chat") or "")
         turn = _Turn(chat=chat)
         turn.suggestion = self.suggestions.get(window.id, "")
-        await self._send_window_answer(window, name, events[end], turn, texts, files)
+        await self._send_window_answer(window, name, result, turn, texts, files)
 
     async def _open_repos_full(self) -> list[dict]:
         screen = getattr(self.app.state, "jarvis_bridge", None)
