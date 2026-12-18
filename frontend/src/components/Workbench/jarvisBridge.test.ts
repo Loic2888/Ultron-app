@@ -257,10 +257,11 @@ describe('list_workspace and unknown commands', () => {
     await run('new_terminal');
     const out = (await run('list_workspace')) as {
       active_repo: string;
-      repos: { path: string; claude_chats: { chat: string }[]; terminals: number }[];
+      repos: { path: string; claude_chats: { chat: string; session: string | null }[]; terminals: number }[];
     };
     expect(out.active_repo).toBe(A.path);
     expect(out.repos[0].claude_chats.map((c) => c.chat)).toEqual([chat]);
+    expect(out.repos[0].claude_chats[0]).toHaveProperty('session'); // matches a chat to its server window
     expect(out.repos[0].terminals).toBeGreaterThanOrEqual(1);
   });
 

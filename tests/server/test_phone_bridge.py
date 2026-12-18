@@ -2211,6 +2211,79 @@ class TestRelayMode:
 
         asyncio.run(go())
 
+    def test_repo_shows_the_last_answer_and_next_step_of_an_existing_window(
+        self, repos
+    ):
+        async def go():
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            # a window that already answered before the robot knew about it
+            win = FakeWindow(cwd="/r/ultron-app")
+            win.id = "old"
+            win.busy = False
+            await win.push(
+                USER, edit("/r/ultron-app/a.py"), said("Fixed."), done("Fixed it.")
+            )
+            pb.manager_of(bridge.app).sessions[win.id] = win
+            await bridge.handle_update(msg("/repo ultron-app"))
+            texts = fake.sent()
+            assert any("Now on ultron-app" in t for t in texts)
+            assert any("Fixed it." in t and "a.py" in t for t in texts)
+            assert "Lance les tests" in texts[-1]
+            await end(bridge)
+
+        asyncio.run(go())
+
+    def test_the_yes_button_goes_to_the_window_whose_answer_was_shown(
+        self, repos, monkeypatch
+    ):
+        monkeypatch.setattr(
+            FakeScreen,
+            "OPEN",
+            [
+                {
+                    "path": "/r/ultron-app",
+                    "name": "ultron-app",
+                    "claude_chats": [
+                        {"chat": "c1", "session": "w-one", "busy": False},
+                        {"chat": "c2", "session": "w-two", "busy": False},
+                    ],
+                }
+            ],
+        )
+
+        async def go(second_known):
+            bridge, fake, screen = relay_bridge()
+            bridge.recommender = Recommender("Lance les tests")
+            for wid in ("w-one", "w-two"):
+                win = FakeWindow(cwd="/r/ultron-app")
+                win.id = wid
+                win.busy = False
+                await win.push(USER, said("x"), done(f"Answer {wid}."))
+                pb.manager_of(bridge.app).sessions[wid] = win
+            if not second_known:  # the shown window is not in any open tab
+                monkeypatch.setattr(
+                    FakeScreen,
+                    "OPEN",
+                    [
+                        {
+                            "path": "/r/ultron-app",
+                            "name": "ultron-app",
+                            "claude_chats": [{"chat": "c1", "session": "w-one"}],
+                        }
+                    ],
+                )
+            await bridge.handle_update(msg("/repo ultron-app"))
+            offers = list(bridge.offers.values())
+            await end(bridge)
+            return fake, offers
+
+        fake, offers = asyncio.run(go(True))
+        assert "Answer w-two." in fake.sent()[-1]
+        assert [o.chat for o in offers] == ["c2"]
+        fake, offers = asyncio.run(go(False))
+        assert offers == [] and "demandez-la à Ultron" in fake.sent()[-1]
+
     def test_new_is_not_undone_by_going_back_and_forth(self, repos):
         async def go():
             bridge, fake, screen = relay_bridge()
