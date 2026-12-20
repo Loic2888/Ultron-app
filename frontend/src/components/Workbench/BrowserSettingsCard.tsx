@@ -43,6 +43,7 @@ export function BrowserSettingsCard() {
           Any address opens without asking, localhost and file: included (your choice: a web page may hold
           instructions meant for the AI).
         </li>
+        <li>A Browser tab can share its page with a Claude Code window: it only looks until you let it act, and you can take the browser back at any time.</li>
         <li>Running free code in the page is allowed too. Sending your files to a page is refused.</li>
         <li>Applies to windows opened after you change it. A Browser tab stops after 30 minutes without use.</li>
       </ul>

@@ -5,6 +5,7 @@ import {
   addBrowserTab,
   addClaudeTab,
   isBrowserId,
+  setBrowserChat,
   setBrowserId,
   setBrowserTitle,
   addRepo,
@@ -462,6 +463,38 @@ describe('browser tabs', () => {
     expect(back.sessions[A.path].tabs).toEqual([{ id, kind: 'browser', title: 'Example', browser: B1 }]);
     expect(back.sessions[A.path].activeTab).toBe(id);
     expect(back.nextId).toBeGreaterThan(id);
+  });
+
+  it('remembers the chat linked to a browser tab, once', () => {
+    const s = withTab();
+    const id = tabOf(s).id;
+    expect(tabOf(setBrowserChat(s, A.path, id, 'chat-1')).chat).toBe('chat-1');
+    const linked = setBrowserChat(s, A.path, id, 'chat-1');
+    expect(setBrowserChat(linked, A.path, id, 'chat-1')).toBe(linked); // same: nothing changes
+    expect(setBrowserChat(s, A.path, 999, 'chat-1')).toBe(s);
+    expect(setBrowserChat(s, A.path, id, '')).toBe(s);
+    expect(setBrowserChat(s, A.path, id, 'x'.repeat(81))).toBe(s);
+  });
+
+  it('keeps the chat of a browser tab across a reload', () => {
+    let s = withTab();
+    const id = tabOf(s).id;
+    s = setBrowserChat(setBrowserId(s, A.path, id, B1), A.path, id, 'chat-1');
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(back.sessions[A.path].tabs[0]).toMatchObject({ kind: 'browser', browser: B1, chat: 'chat-1' });
+    // a chat key is never shared by two tabs, and a bad one is dropped
+    const raw = (tabs: unknown[]) => ({
+      version: 1,
+      repos: [A],
+      activeRepo: A.path,
+      sessions: { [A.path]: { tabs, activeTab: null, terms: [], activeTerm: null } },
+    });
+    const one = { id: 1, kind: 'browser', title: 'T', browser: B1, chat: 'k' };
+    const two = { id: 2, kind: 'browser', title: 'T', browser: B2, chat: 'k' };
+    const tabs = fromPersisted(raw([one, two])).sessions[A.path].tabs;
+    expect(tabs.map((t) => t.chat)).toEqual(['k', undefined]);
+    expect(fromPersisted(raw([{ ...one, chat: 42 }])).sessions[A.path].tabs[0].chat).toBeUndefined();
+    expect(fromPersisted(raw([{ ...one, chat: 'x'.repeat(200) }])).sessions[A.path].tabs[0].chat).toBeUndefined();
   });
 
   it('refuses stored browser tabs that are not trustworthy', () => {

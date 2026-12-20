@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderGit2, GitFork, Plus, X } from 'lucide-react';
 
+import { closeBrowser } from '../../lib/browserApi';
 import { getRepo } from '../../lib/workspaceApi';
 import { isWorking } from './claudeModel';
 import { useClaude } from './claudeStore';
@@ -25,7 +26,7 @@ export function RepoSwitcher() {
   // Per repo: is a Claude chat working, or does it wait for an answer?
   const chatStates = useClaude((s) => s.chats);
   const repoChats = (repoPath: string): string[] =>
-    (sessions[repoPath]?.tabs ?? []).filter((t) => t.kind === 'claude' && t.chat).map((t) => t.chat as string);
+    (sessions[repoPath]?.tabs ?? []).filter((t) => (t.kind === 'claude' || t.kind === 'browser') && t.chat).map((t) => t.chat as string);
   const workingIn = (repoPath: string) => repoChats(repoPath).some((k) => {
       const c = chatStates[k];
       return !!c && isWorking(c.model);
@@ -74,7 +75,7 @@ export function RepoSwitcher() {
       return;
     }
     // Its Claude chats end with it (the programs are stopped).
-    const chats = (session?.tabs ?? []).filter((t) => t.kind === 'claude' && t.chat);
+    const chats = (session?.tabs ?? []).filter((t) => (t.kind === 'claude' || t.kind === 'browser') && t.chat);
     if (
       chats.some((t) => useClaude.getState().chats[t.chat as string]?.model.busy) &&
       !window.confirm(`Claude is still working in ${name}. Close it and stop Claude?`)
@@ -82,6 +83,8 @@ export function RepoSwitcher() {
       return;
     }
     for (const t of chats) void useClaude.getState().close(t.chat as string);
+    // Its browsers end with it too (they would only wait for the idle stop).
+    for (const t of session?.tabs ?? []) if (t.kind === 'browser' && t.browser) void closeBrowser(t.browser);
     for (const p of Object.keys(useWorkspace.getState().buffers)) {
       if (p.startsWith(repoPath + '/')) dropBuffer(p);
     }

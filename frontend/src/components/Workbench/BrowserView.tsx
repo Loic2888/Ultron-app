@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ArrowLeft, ArrowRight, Maximize2, Minimize2, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Hand, Maximize2, MessageSquare, Minimize2, MousePointerClick, RotateCw, X } from 'lucide-react';
 
+import { interrupt as interruptChat } from '../../lib/claudeApi';
 import {
+  type BrowserInfo,
   type FrameLine,
   type InputMessage,
   type PageState,
   closeBrowser,
+  controlBrowser,
   listBrowsers,
   navigateBrowser,
   openBrowser,
@@ -25,7 +28,11 @@ import {
   pointOnPage,
   sameView,
 } from './browserModel';
+import { useClaude } from './claudeStore';
+import { newChatKey } from './workspaceModel';
 import { useWorkspace } from './workspaceStore';
+
+const ClaudeChat = lazy(() => import('./ClaudeChat'));
 
 type Phase = 'starting' | 'running' | 'blocked' | 'closed' | 'replaced' | 'error';
 
@@ -73,6 +80,11 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
   const [dismissed, setDismissed] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The Claude Code chat linked to this page, and what it may do on it.
+  const chatKey = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.chat);
+  const browserId = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.browser);
+  const [chatOpen, setChatOpen] = useState(!!chatKey);
+  const [ctl, setCtl] = useState<Pick<BrowserInfo, 'mode' | 'paused'>>({ mode: 'guide', paused: false });
 
   const rootRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -135,6 +147,12 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
       if (ac.signal.aborted) return;
       idRef.current = id;
       askedView.current = { width: 0, height: 0 };
+      void listBrowsers()
+        .then((all) => {
+          const info = all.find((b) => b.id === id);
+          if (info && !ac.signal.aborted) setCtl({ mode: info.mode, paused: info.paused });
+        })
+        .catch(() => undefined);
       while (!ac.signal.aborted && !ended) {
         try {
           await streamFrames(id, onLine, ac.signal);
@@ -287,12 +305,38 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
     setAttempt((n) => n + 1);
   };
 
+  // The chat shares the page of this tab (again when the tab gets another browser).
+  useEffect(() => {
+    if (chatKey && browserId) void useClaude.getState().setBrowserLink(chatKey, browserId);
+  }, [chatKey, browserId]);
+
+  const openChat = () => {
+    if (!chatKey) store().setBrowserChat(repo, tabId, newChatKey());
+    setChatOpen(true);
+  };
+
+  const control = (change: { mode?: 'guide' | 'act'; paused?: boolean }) => {
+    const id = idRef.current;
+    if (!id) return;
+    controlBrowser(id, change)
+      .then((info) => setCtl({ mode: info.mode, paused: info.paused }))
+      .catch((err) => setNote(err instanceof Error ? err.message : 'Could not change that.'));
+  };
+
+  // "I take over": the window loses the browser at once and its task is interrupted.
+  const takeOver = () => {
+    control({ paused: true });
+    const sessionId = chatKey ? useClaude.getState().chats[chatKey]?.sessionId : null;
+    if (sessionId) void interruptChat(sessionId).catch(() => undefined);
+  };
+
   const address = draft ?? displayAddress(page?.url ?? '');
   const dialogKey = page?.dialog ? `${page.url}|${page.dialog}` : '';
   const btn = { padding: '0.2rem 0.4rem' } as const;
 
   return (
-    <div ref={rootRef} className="h-full flex flex-col min-h-0" style={{ background: '#050506' }}>
+    <div ref={rootRef} className="h-full flex min-h-0" style={{ background: '#050506' }}>
+     <div className="flex-1 min-w-0 flex flex-col min-h-0">
       <div className="flex items-center gap-1 px-2 py-1.5 shrink-0">
         <button type="button" className="metal-btn" style={btn} aria-label="Back" title="Back" disabled={!page?.can_back} onClick={() => go({ action: 'back' })}>
           <ArrowLeft size={14} />
@@ -335,6 +379,55 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
             onBlur={() => setDraft(null)}
           />
         </form>
+        {chatKey && (
+          <>
+            <button
+              type="button"
+              className="metal-btn text-xs flex items-center gap-1"
+              style={btn}
+              aria-pressed={ctl.paused}
+              aria-label={ctl.paused ? 'Give the browser back to Claude' : 'Take over: stop Claude on this page'}
+              title={
+                ctl.paused
+                  ? 'You have the browser: Claude sees nothing. Click to give it back.'
+                  : 'Stop Claude now and take the browser: it can neither act nor look until you give it back.'
+              }
+              disabled={phase !== 'running'}
+              onClick={() => (ctl.paused ? control({ paused: false }) : takeOver())}
+            >
+              <Hand size={14} />
+              {ctl.paused ? 'Give back' : 'Take over'}
+            </button>
+            <button
+              type="button"
+              className="metal-btn text-xs flex items-center gap-1"
+              style={btn}
+              aria-pressed={ctl.mode === 'act'}
+              aria-label={ctl.mode === 'act' ? 'Claude may act: back to guide mode' : 'Guide mode: let Claude act'}
+              title={
+                ctl.mode === 'act'
+                  ? 'Claude may click and type on this page. Click to go back to guide mode.'
+                  : 'Guide mode: Claude can look at the page and tell you what to do, but cannot click or type. Click to let it act.'
+              }
+              disabled={phase !== 'running' || ctl.paused}
+              onClick={() => control({ mode: ctl.mode === 'act' ? 'guide' : 'act' })}
+            >
+              <MousePointerClick size={14} />
+              {ctl.paused ? 'Paused' : ctl.mode === 'act' ? 'Acting' : 'Guide'}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="metal-btn"
+          style={btn}
+          aria-label={chatOpen && chatKey ? 'Hide the chat' : 'Chat with Claude about this page'}
+          title={chatOpen && chatKey ? 'Hide the chat' : 'Chat with Claude Code about this page'}
+          aria-pressed={chatOpen && !!chatKey}
+          onClick={() => (chatOpen && chatKey ? setChatOpen(false) : openChat())}
+        >
+          <MessageSquare size={14} />
+        </button>
         <button
           type="button"
           className="metal-btn"
@@ -419,6 +512,24 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
           </div>
         )}
       </div>
+     </div>
+      {chatOpen && chatKey && (
+        <aside
+          aria-label="Claude Code, linked to this page"
+          className="w-[380px] max-w-[45%] shrink-0 flex flex-col min-h-0"
+          style={{ borderLeft: '1px solid #000' }}
+        >
+          <div className="text-xs px-3 py-1.5 shrink-0" style={{ color: 'var(--color-text-tertiary)' }}>
+            Claude Code · sees this page
+            {ctl.paused ? ' (paused: you have the browser)' : ctl.mode === 'guide' ? ' (guide mode: it shows, you click)' : ' (it may act)'}
+          </div>
+          <div className="flex-1 min-h-0">
+            <Suspense fallback={<div className="p-3 text-xs">Starting Claude Code…</div>}>
+              <ClaudeChat key={chatKey} chatKey={chatKey} cwd={repo} />
+            </Suspense>
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

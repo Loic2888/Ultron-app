@@ -40,7 +40,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     from fastapi import APIRouter, HTTPException, Request
@@ -53,6 +53,7 @@ from openjarvis.server import (
     agent_chat,
     artifact_drive,
     artifacts_mcp,
+    browser_host,
     browser_mcp,
     custom_rules,
     jarvis_policy,
@@ -97,6 +98,11 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,79}$")
 KINDS = ("code", "jarvis")
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
+# A window linked to a Browser tab works on a page the user is looking at: one
+# task (turn) may take this many browser steps and this long, then it is stopped.
+MAX_BROWSER_STEPS = 80
+MAX_BROWSER_SECONDS = 20 * 60
+_BROWSER_ID_RE = re.compile(r"^b-[0-9a-f]{12}$")
 PROBE_EVERY_SECONDS = 600.0
 STDOUT_LINE_LIMIT = 32 * 1024 * 1024  # thinking signatures make long lines
 _UUID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
@@ -240,12 +246,14 @@ def check_answers(tool_input: Any, answers: Any) -> dict[str, str]:
     return clean
 
 
-def pr_gate_settings() -> dict[str, Any]:
+def pr_gate_settings(browser_control: Optional[str] = None) -> dict[str, Any]:
     """Settings of the hooks imposed in code on every Claude Code window.
 
     * PreToolUse on Bash refuses `gh pr create` outside the gandalf agent;
     * the sub-agent limits (`subagent_limits.py`): a refusal on Task/Agent when
-      too many run, plus start/stop/tool events that keep the shared state.
+      too many run, plus start/stop/tool events that keep the shared state ;
+    * `browser_control`: the control file of the Browser tab this window shares
+      (guide mode, pause), read by the browser hook at every call.
     """
 
     def entry(
@@ -281,7 +289,11 @@ def pr_gate_settings() -> dict[str, Any]:
             "PreToolUse": [
                 entry("gandalf_pr_gate.py", "Bash"),
                 entry(limits, "Task|Agent"),
-                entry("browser_gate.py", "mcp__playwright__.*"),
+                entry(
+                    "browser_gate.py",
+                    "mcp__playwright__.*",
+                    args=(browser_control,) if browser_control else (),
+                ),
                 # What goes to the owner's Drive for an artifact is what the server
                 # froze and checked (see `artifact_drive.py`), behind a card.
                 entry(
@@ -459,6 +471,12 @@ class Session:
         self.grants = jarvis_policy.Grants()
         # Code chats only: the repo's memory folder (see repo_memory).
         self.memory_dir: Optional[Path] = None
+        # The Browser tab (server browser id) this window shares the page with.
+        self.browser: Optional[str] = None
+        self.browser_lookup: Optional[
+            Callable[[str], Optional[browser_host.Browser]]
+        ] = None
+        self.browser_lost = False
         self.cwd = cwd
         self.permission_mode = permission_mode
         self.model = model
@@ -522,6 +540,7 @@ class Session:
             "kind": self.kind,
             "permission_mode": self.permission_mode,
             "claude_session_id": self.claude_session_id,
+            "browser": self.browser,
             "busy": self.busy,
             "closed": self.closed,
             "alive": self.proc is not None and self.proc.returncode is None,
@@ -549,6 +568,15 @@ class Session:
         if self.config_dir is not None:
             shutil.rmtree(self.config_dir, ignore_errors=True)
             self.config_dir = None
+
+    def _linked_browser(self) -> Optional[browser_host.Browser]:
+        """The Browser tab's browser, if this window is linked and it still runs."""
+        if not self.browser or self.browser_lookup is None:
+            return None
+        found = self.browser_lookup(self.browser) if browser_mcp.is_enabled() else None
+        if found is None:
+            self.browser, self.browser_lost = None, True
+        return found
 
     def command(self, binary: str) -> list[str]:
         cmd = [
@@ -590,8 +618,14 @@ class Session:
                 jarvis_policy.PROMPT,
             ]
         if self.kind == "code":
+            linked = self._linked_browser()
             # Rule imposed in code: only the gandalf agent opens pull requests.
-            cmd += ["--settings", json.dumps(pr_gate_settings())]
+            cmd += [
+                "--settings",
+                json.dumps(
+                    pr_gate_settings(str(linked.control_file) if linked else None)
+                ),
+            ]
             # Greyed next-prompt suggestion after each turn (`prompt_suggestion`).
             cmd += ["--prompt-suggestions", "true"]
             # Headless browser, only when turned on in Settings (see browser_mcp).
@@ -599,7 +633,10 @@ class Session:
                 self.config_dir = tempfile.mkdtemp(prefix="jarvis-mcp-")
             shots = os.path.join(self.config_dir, "browser")
             os.makedirs(shots, exist_ok=True)
-            servers = browser_mcp.mcp_servers(shots) or {}
+            servers = (
+                browser_mcp.mcp_servers(shots, linked.endpoint if linked else None)
+                or {}
+            )
             # Artifacts: pages and tables kept on this machine (see artifacts.py).
             servers.update(artifacts_mcp.mcp_servers(self.cwd, self.id))
             cmd += ["--mcp-config", self._write_mcp_config({"mcpServers": servers})]
@@ -609,6 +646,8 @@ class Session:
             # `claude` keeps only the LAST --append-system-prompt: one option only.
             # The general rules (every repo) come first, then this repo's memory.
             parts = [repo_memory.general_prompt(), memory_skills.prompt()]
+            if linked is not None:
+                parts.append(browser_mcp.LINK_PROMPT)
             if self.memory_dir is not None:
                 parts.append(repo_memory.prompt_for(self.memory_dir))
             cmd += ["--append-system-prompt", "\n\n".join(parts)]
@@ -641,8 +680,12 @@ class Session:
                 detail="The `claude` program was not found. Install Claude Code "
                 "and run `claude login` in a terminal.",
             )
+        command = self.command(binary)
+        if self.browser_lost:
+            self.browser_lost = False
+            await self.emit({"type": "jarvis", "kind": "browser_gone"})
         self.proc = await asyncio.create_subprocess_exec(
-            *self.command(binary),
+            *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -842,6 +885,8 @@ class Session:
                 continue
             name = str(block.get("name") or "?")
             turn["tools"][name] = turn["tools"].get(name, 0) + 1
+            if self.browser and name.startswith("mcp__playwright__"):
+                self._note_browser_step(turn)
             args = block.get("input") if isinstance(block.get("input"), dict) else {}
             if name in EDIT_TOOLS:
                 path = args.get("file_path") or args.get("notebook_path")
@@ -858,6 +903,36 @@ class Session:
                     and self._relative(path) not in turn["files"]
                 ):
                     turn["files"].append(self._relative(path))
+
+    def _note_browser_step(self, turn: dict[str, Any]) -> None:
+        """Count a step on the shared page ; past the limits the task is stopped."""
+        turn["browser_steps"] = turn.get("browser_steps", 0) + 1
+        browser = self.browser_lookup(self.browser) if self.browser_lookup else None
+        if browser is not None:
+            browser.touch()  # working on the page keeps the browser alive
+        if turn.get("browser_limit"):
+            return
+        over = None
+        if turn["browser_steps"] > MAX_BROWSER_STEPS:
+            over = f"more than {MAX_BROWSER_STEPS} browser steps"
+        elif time.time() - turn["started"] > MAX_BROWSER_SECONDS:
+            over = f"more than {MAX_BROWSER_SECONDS // 60} minutes on the page"
+        if over:
+            turn["browser_limit"] = over
+            asyncio.get_running_loop().create_task(self._browser_limit(over))
+
+    async def _browser_limit(self, reason: str) -> None:
+        journal.log(
+            "claude",
+            f"Tâche arrêtée sur le navigateur partagé ({reason})",
+            repo=self.cwd,
+            level="warn",
+        )
+        await self.emit({"type": "jarvis", "kind": "browser_limit", "detail": reason})
+        try:
+            await self.interrupt()
+        except HTTPException:
+            pass
 
     def _relative(self, path: str) -> str:
         try:
@@ -1164,6 +1239,8 @@ async def make_session(
     api_port: int,
     effort: Optional[str] = None,
     rules: Optional[custom_rules.CustomRules] = None,
+    browser: Optional[str] = None,
+    browser_lookup: Optional[Callable[[str], Optional[browser_host.Browser]]] = None,
 ) -> Session:
     """Create and register a chat session (shared by the HTTP route and the phone)."""
     live = [s for s in mgr.sessions.values() if not s.closed]
@@ -1199,6 +1276,9 @@ async def make_session(
         effort=effort,
         rules=rules,
     )
+    session.browser_lookup = browser_lookup
+    if kind == "code" and browser and browser_lookup is not None:
+        session.browser = browser
     mgr.sessions[session.id] = session
     if kind == "code":
         try:
@@ -1246,6 +1326,7 @@ class CreateBody(BaseModel):
     kind: str = "code"
     effort: Optional[str] = None
     rules: Optional[dict[str, Any]] = None
+    browser: Optional[str] = None  # a Browser tab to share the page with
 
 
 class ImageBody(BaseModel):
@@ -1277,6 +1358,10 @@ class ModeBody(BaseModel):
     rules: Optional[dict[str, Any]] = None
 
 
+class BrowserLinkBody(BaseModel):
+    browser: Optional[str] = None  # None = unlink
+
+
 class SettingsBody(BaseModel):
     model: Optional[str] = None  # None = the program's default
     effort: Optional[str] = None
@@ -1287,6 +1372,17 @@ def _check_model_effort(model: Optional[str], effort: Optional[str]) -> None:
         raise HTTPException(status_code=400, detail="Bad model name")
     if effort and effort not in EFFORTS:
         raise HTTPException(status_code=400, detail="Unknown effort level")
+
+
+def _checked_browser(request: Request, browser: Optional[str]) -> Optional[str]:
+    """A Browser tab id that exists and may be shared, or None for no link."""
+    if browser is None:
+        return None
+    if not _BROWSER_ID_RE.match(browser):
+        raise HTTPException(status_code=400, detail="Bad browser id")
+    if browser_host.manager(request.app).lookup(browser) is None:
+        raise HTTPException(status_code=404, detail="No such browser")
+    return browser
 
 
 def create_claude_router() -> APIRouter:
@@ -1351,6 +1447,8 @@ def create_claude_router() -> APIRouter:
                 api_port=server[1],
                 effort=body.effort,
                 rules=custom_rules.CustomRules.from_dict(body.rules),
+                browser=_checked_browser(request, body.browser),
+                browser_lookup=browser_host.manager(request.app).lookup,
             )
         except SessionLimit as exc:
             raise HTTPException(status_code=429, detail=str(exc))
@@ -1466,6 +1564,32 @@ def create_claude_router() -> APIRouter:
                 repo=session.cwd,
             )
             await session.stop_process()  # restarts with --resume on the next message
+        return session.summary()
+
+    @router.post("/v1/claude/sessions/{sid}/browser")
+    async def link_browser(
+        request: Request, sid: str, body: BrowserLinkBody
+    ) -> dict[str, Any]:
+        """Share (or stop sharing) the page of a Browser tab with this window."""
+        guard(request)
+        session = _get(request, sid)
+        if session.kind != "code":
+            raise HTTPException(status_code=400, detail="Only Claude Code windows")
+        browser = _checked_browser(request, body.browser)
+        if browser != session.browser:
+            if session.busy or session.pending:
+                raise HTTPException(
+                    status_code=409, detail="Wait until Claude has finished to link"
+                )
+            session.browser = browser
+            session.browser_lookup = browser_host.manager(request.app).lookup
+            journal.log(
+                "claude",
+                f"Navigateur {'relié' if browser else 'délié'} "
+                f"({Path(session.cwd).name})",
+                repo=session.cwd,
+            )
+            await session.stop_process()  # restarts with --resume and the new link
         return session.summary()
 
     @router.delete("/v1/claude/sessions/{sid}")

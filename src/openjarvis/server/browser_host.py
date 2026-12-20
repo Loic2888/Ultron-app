@@ -37,6 +37,8 @@ IDLE_SECONDS = 30 * 60
 START_TIMEOUT = 15.0
 WINDOW = "1280,800"
 PID_FILE = "pid"
+CONTROL_FILE = "jarvis-control.json"  # read by hooks/browser_gate.py
+MODES = ("guide", "act")
 
 
 class BrowserError(Exception):
@@ -122,6 +124,13 @@ class Browser:
         self.page: Any = None
         self.page_lock: Any = None
         self.closers: list[Callable[[], None]] = []
+        # What a linked Claude Code window may do (see ``hooks/browser_gate.py``):
+        # "guide" = read the page only, "act" = click and type too ; ``paused`` =
+        # the user took the hand back, every browser tool is refused.
+        self.mode = "guide"
+        self.paused = False
+        self.control_file = profile / CONTROL_FILE
+        self._write_control()
 
     @property
     def alive(self) -> bool:
@@ -134,6 +143,25 @@ class Browser:
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
+    def _write_control(self) -> None:
+        """The state the hook reads at every browser call (private file, atomic)."""
+        tmp = self.control_file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            json.dump({"mode": self.mode, "paused": self.paused}, handle)
+        os.replace(tmp, self.control_file)
+
+    def set_control(
+        self, mode: Optional[str] = None, paused: Optional[bool] = None
+    ) -> None:
+        if mode is not None:
+            if mode not in MODES:
+                raise BrowserError("Unknown mode.")
+            self.mode = mode
+        if paused is not None:
+            self.paused = bool(paused)
+        self._write_control()
+
     def public(self) -> dict[str, Any]:
         """What the screen may know: never the address or the profile folder."""
         return {
@@ -141,6 +169,8 @@ class Browser:
             "started": int(self.started * 1000),
             "idle_seconds": int(time.monotonic() - self.last_used),
             "alive": self.alive,
+            "mode": self.mode,
+            "paused": self.paused,
         }
 
     def stop(self) -> None:
@@ -263,6 +293,12 @@ class BrowserManager:
             raise BrowserError("Unknown browser.", status=404)
         browser.touch()
         return browser
+
+    def lookup(self, bid: str) -> Optional[Browser]:
+        """The live browser with this id, or None (does not count as use)."""
+        with self._lock:
+            browser = self._browsers.get(bid)
+        return browser if browser is not None and browser.alive else None
 
     def endpoint(self, bid: str) -> str:
         """CDP address, for the server only (never put it in a response)."""

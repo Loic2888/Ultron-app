@@ -29,6 +29,11 @@ class CloseBody(BaseModel):
     id: str
 
 
+class ControlBody(BaseModel):
+    mode: Optional[str] = None  # "guide" | "act"
+    paused: Optional[bool] = None
+
+
 class InputBody(BaseModel):
     kind: str  # "mouse" | "key" | "text"
     action: Optional[str] = None
@@ -122,6 +127,23 @@ def create_browser_router() -> APIRouter:
         if closed:
             journal.log("agents", f"Navigateur {body.id} fermé")
         return {"closed": closed}
+
+    @router.post("/v1/browser/{bid}/control")
+    async def control_browser(
+        request: Request, bid: str, body: ControlBody
+    ) -> dict[str, Any]:
+        """What a linked Claude Code window may do: guide / act, and the pause."""
+        guard(request)
+        mgr = browser_host.manager(request.app)
+        try:
+            browser = mgr.get(bid)
+            browser.set_control(body.mode, body.paused)
+        except browser_host.BrowserError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        if body.paused is not None:
+            state = "repris par toi" if body.paused else "rendu à Claude"
+            journal.log("agents", f"Navigateur {bid} {state}")
+        return browser.public()
 
     @router.get("/v1/browser/list")
     async def list_browsers(request: Request) -> dict[str, Any]:

@@ -12,7 +12,7 @@ export interface Tab {
   title: string;
   /** Absolute file path (editor tabs only). */
   path?: string;
-  /** Stable key linking a Claude tab to its conversation (Claude tabs only). */
+  /** Stable key linking a Claude tab to its conversation (Claude tabs, and browser tabs once their chat is opened). */
   chat?: string;
   /** Id of the shell on the server (terminal tabs only): lets a reloaded page re-attach to it. */
   shell?: string;
@@ -173,6 +173,14 @@ export function setBrowserId(s: WorkspaceState, repo: string, id: number, browse
   const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
   if (!tab || tab.browser === browser) return s; // nothing to change: the same state, no re-render
   return withSession(s, repo, (x) => ({ ...x, tabs: x.tabs.map((t) => (t.id === id ? { ...t, browser } : t)) }));
+}
+
+/** The Claude Code chat linked to a browser tab (created when the user opens the chat panel). */
+export function setBrowserChat(s: WorkspaceState, repo: string, id: number, chat: string): WorkspaceState {
+  if (!chat || chat.length > 80) return s;
+  const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
+  if (!tab || tab.chat === chat) return s;
+  return withSession(s, repo, (x) => ({ ...x, tabs: x.tabs.map((t) => (t.id === id ? { ...t, chat } : t)) }));
 }
 
 /** The tab is named after the page ("Browser" while there is no title). */
@@ -409,7 +417,14 @@ export function fromPersisted(raw: unknown): WorkspaceState {
         typeof t.title === 'string' &&
         !tabs.some((x) => x.id === t.id || (x.kind === 'browser' && x.browser === t.browser))
       ) {
-        tabs.push({ id: t.id, kind: 'browser', title: t.title.slice(0, 40) || 'Browser', browser: t.browser });
+        const chat = typeof t.chat === 'string' && t.chat.length > 0 && t.chat.length <= 80 ? t.chat : undefined;
+        tabs.push({
+          id: t.id,
+          kind: 'browser',
+          title: t.title.slice(0, 40) || 'Browser',
+          browser: t.browser,
+          ...(chat && !tabs.some((x) => x.chat === chat) ? { chat } : {}),
+        });
         maxId = Math.max(maxId, t.id);
       }
     }

@@ -18,6 +18,9 @@ import { loadRules, saveRules } from './customRules';
 const STORAGE_KEY = 'openjarvis.workbench.chats';
 const MAX_RETRIES = 5;
 
+/** The Browser tab each chat should share its page with (null = none), by chat key. */
+const links = new Map<string, string | null>();
+
 export type ChatStatus = 'starting' | 'ready' | 'offline' | 'error';
 
 export interface ChatState {
@@ -71,6 +74,8 @@ interface Store {
   /** Windows that finished and wait for the user (green dot), kept while the app window is open (a reload keeps it, closing the app clears it). */
   finished: Finished;
   open: (key: string, cwd: string, kind?: ChatKind) => Promise<void>;
+  /** Shares the page of a Browser tab with this chat (now, or as soon as it starts). */
+  setBrowserLink: (key: string, browser: string | null) => Promise<void>;
   reconnect: (key: string) => Promise<void>;
   send: (key: string, text: string, images?: api.ImageAttachment[], files?: api.FileAttachment[]) => Promise<void>;
   /** `/clear`: ends this conversation and starts a fresh one in the same window. */
@@ -98,6 +103,18 @@ export const useClaude = create<Store>((set, get) => {
   const initialRules = loadRules();
   const patch = (key: string, p: Partial<ChatState>) =>
     set((s) => (s.chats[key] ? { chats: { ...s.chats, [key]: { ...s.chats[key], ...p } } } : s));
+
+  /** Tells the server which Browser tab this chat shares the page with (idempotent). */
+  const syncLink = async (key: string): Promise<void> => {
+    const chat = get().chats[key];
+    const want = links.get(key);
+    if (!chat?.sessionId || want === undefined || chat.kind !== 'code') return;
+    try {
+      await api.linkBrowser(chat.sessionId, want);
+    } catch (err) {
+      patch(key, { error: messageOf(err, 'Could not share the page with this chat.') });
+    }
+  };
 
   const markFinished = (key: string, on: boolean) => {
     const cur = get().finished;
@@ -295,6 +312,7 @@ export const useClaude = create<Store>((set, get) => {
               model: now?.modelChoice,
               effort: now?.effort,
               rules: mode === 'custom' ? get().rules : undefined,
+              browser: links.get(key) ?? undefined,
             });
             sessionId = created.id;
             patch(key, { startedAt: created.created_at ? created.created_at * 1000 : Date.now() });
@@ -303,12 +321,18 @@ export const useClaude = create<Store>((set, get) => {
           patch(key, { sessionId, model: fresh, status: 'ready', error: '' });
           remember(key);
           void follow(key);
+          void syncLink(key);
         } catch (err) {
           patch(key, { status: 'error', error: messageOf(err, 'Could not start this chat.') });
         }
       } finally {
         opening.delete(key);
       }
+    },
+
+    setBrowserLink: async (key, browser) => {
+      links.set(key, browser);
+      await syncLink(key);
     },
 
     reconnect: async (key) => {
