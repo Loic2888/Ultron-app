@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { logAction, repoName } from '../../lib/journalApi';
 import { WorkspaceError, readFile, writeFile } from '../../lib/workspaceApi';
 import {
+  addBrowserTab,
   addClaudeTab,
   addRepo,
   addTerminal,
@@ -10,6 +11,8 @@ import {
   closeTab,
   renameEditorsUnder,
   closeTerminal,
+  setBrowserId,
+  setBrowserTitle,
   setTerminalShell,
   ensureTerminal,
   fromPersisted,
@@ -61,6 +64,11 @@ interface WorkspaceStore extends WorkspaceState {
   openArtifactList: (repo: string) => void;
   openArtifact: (repo: string, artifactId: string, title: string) => void;
   addClaudeTab: (repo: string) => void;
+  addBrowserTab: (repo: string) => void;
+  /** Remembers the server browser of a browser tab (kept across a page reload). */
+  setBrowserId: (repo: string, id: number, browser: string) => void;
+  /** Names a browser tab after its page. */
+  setBrowserTitle: (repo: string, id: number, title: string) => void;
   selectTab: (repo: string, id: number) => void;
   closeTab: (repo: string, id: number) => void;
   addTerminal: (repo: string) => void;
@@ -117,6 +125,9 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     openArtifactList: (repo) => apply((m) => openArtifactList(m, repo)),
     openArtifact: (repo, artifactId, title) => apply((m) => openArtifact(m, repo, artifactId, title)),
     addClaudeTab: (repo) => apply((m) => addClaudeTab(m, repo)),
+    addBrowserTab: (repo) => apply((m) => addBrowserTab(m, repo)),
+    setBrowserId: (repo, id, browser) => apply((m) => setBrowserId(m, repo, id, browser)),
+    setBrowserTitle: (repo, id, title) => apply((m) => setBrowserTitle(m, repo, id, title)),
     selectTab: (repo, id) => apply((m) => selectTab(m, repo, id)),
     closeTab: (repo, id) => apply((m) => closeTab(m, repo, id)),
     addTerminal: (repo) => apply((m) => addTerminal(m, repo)),
