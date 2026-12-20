@@ -540,7 +540,7 @@ class Session:
             "kind": self.kind,
             "permission_mode": self.permission_mode,
             "claude_session_id": self.claude_session_id,
-            "browser": self.browser,
+            "browser": self._shared_browser_id(),
             "busy": self.busy,
             "closed": self.closed,
             "alive": self.proc is not None and self.proc.returncode is None,
@@ -568,6 +568,12 @@ class Session:
         if self.config_dir is not None:
             shutil.rmtree(self.config_dir, ignore_errors=True)
             self.config_dir = None
+
+    def _shared_browser_id(self) -> Optional[str]:
+        """The linked browser's id while it still runs (no side effect), else None."""
+        if self.browser and self.browser_lookup and self.browser_lookup(self.browser):
+            return self.browser
+        return None
 
     def _linked_browser(self) -> Optional[browser_host.Browser]:
         """The Browser tab's browser, if this window is linked and it still runs."""
@@ -1005,6 +1011,10 @@ class Session:
             raise HTTPException(status_code=409, detail="The session is closed")
         if self.busy:
             raise HTTPException(status_code=409, detail="Claude is still answering")
+        if self.browser and self._linked_browser() is None:
+            # The shared browser is gone while the program still runs: restart it
+            # (--resume) so it drops the link, and the chat says so.
+            await self.stop_process()
         await self.ensure_process()
         self.busy = True
         self.touch()
@@ -1378,7 +1388,7 @@ def _checked_browser(request: Request, browser: Optional[str]) -> Optional[str]:
     """A Browser tab id that exists and may be shared, or None for no link."""
     if browser is None:
         return None
-    if not _BROWSER_ID_RE.match(browser):
+    if not _BROWSER_ID_RE.fullmatch(browser):
         raise HTTPException(status_code=400, detail="Bad browser id")
     if browser_host.manager(request.app).lookup(browser) is None:
         raise HTTPException(status_code=404, detail="No such browser")

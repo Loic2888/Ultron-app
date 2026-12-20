@@ -64,6 +64,8 @@ def read_control(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)
+    except FileNotFoundError:  # the browser was stopped: its folder is gone
+        return {"mode": "guide", "paused": True, "gone": True}
     except (OSError, ValueError):
         return {"mode": "guide", "paused": True}
     if not isinstance(raw, dict):
@@ -74,6 +76,12 @@ def read_control(path: str) -> dict:
 
 def _linked(name: str, args: dict, control: dict) -> dict | None:
     """The refusal a linked window gets, or None when the tool may go on."""
+    if control.get("gone"):
+        return _answer(
+            "deny",
+            "The browser of this tab was closed. Tell the user to open a new one in "
+            "the Browser tab. Do not retry.",
+        )
     if control["paused"]:
         return _answer(
             "deny",

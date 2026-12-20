@@ -19,8 +19,10 @@ import {
 } from '../../lib/browserApi';
 import { WorkspaceError } from '../../lib/workspaceApi';
 import {
+  CHAT_WIDTH,
   MAX_PENDING_MOVES,
   buttonName,
+  clampChatWidth,
   displayAddress,
   fitView,
   keyMessage,
@@ -84,6 +86,10 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
   const chatKey = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.chat);
   const browserId = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.browser);
   const [chatOpen, setChatOpen] = useState(!!chatKey);
+  const [chatWidth, setChatWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('openjarvis.browser.chatWidth'));
+    return saved > 0 ? saved : CHAT_WIDTH.default;
+  });
   const [ctl, setCtl] = useState<Pick<BrowserInfo, 'mode' | 'paused'>>({ mode: 'guide', paused: false });
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -392,7 +398,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
                   ? 'You have the browser: Claude sees nothing. Click to give it back.'
                   : 'Stop Claude now and take the browser: it can neither act nor look until you give it back.'
               }
-              disabled={phase !== 'running'}
+              disabled={!browserId}
               onClick={() => (ctl.paused ? control({ paused: false }) : takeOver())}
             >
               <Hand size={14} />
@@ -409,7 +415,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
                   ? 'Claude may click and type on this page. Click to go back to guide mode.'
                   : 'Guide mode: Claude can look at the page and tell you what to do, but cannot click or type. Click to let it act.'
               }
-              disabled={phase !== 'running' || ctl.paused}
+              disabled={!browserId || ctl.paused}
               onClick={() => control({ mode: ctl.mode === 'act' ? 'guide' : 'act' })}
             >
               <MousePointerClick size={14} />
@@ -514,10 +520,38 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
       </div>
      </div>
       {chatOpen && chatKey && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the chat"
+          aria-valuemin={CHAT_WIDTH.min}
+          aria-valuenow={chatWidth}
+          tabIndex={0}
+          className="metal-splitter shrink-0"
+          style={{ width: 6, cursor: 'col-resize', touchAction: 'none' }}
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={(e) => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+            const box = rootRef.current?.getBoundingClientRect();
+            if (box) setChatWidth(clampChatWidth(box.right - e.clientX, box.width));
+          }}
+          onPointerUp={() => localStorage.setItem('openjarvis.browser.chatWidth', String(chatWidth))}
+          onKeyDown={(e) => {
+            const step = e.key === 'ArrowLeft' ? 24 : e.key === 'ArrowRight' ? -24 : 0;
+            if (!step) return;
+            e.preventDefault();
+            const total = rootRef.current?.getBoundingClientRect().width ?? 1280;
+            const next = clampChatWidth(chatWidth + step, total);
+            setChatWidth(next);
+            localStorage.setItem('openjarvis.browser.chatWidth', String(next));
+          }}
+        />
+      )}
+      {chatOpen && chatKey && (
         <aside
           aria-label="Claude Code, linked to this page"
-          className="w-[380px] max-w-[45%] shrink-0 flex flex-col min-h-0"
-          style={{ borderLeft: '1px solid #000' }}
+          className="shrink-0 flex flex-col min-h-0"
+          style={{ width: chatWidth, maxWidth: '70%' }}
         >
           <div className="text-xs px-3 py-1.5 shrink-0" style={{ color: 'var(--color-text-tertiary)' }}>
             Claude Code · sees this page

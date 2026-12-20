@@ -137,6 +137,21 @@ def test_an_unreadable_or_altered_control_file_means_paused(tmp_path, raw):
         assert verdict(gate.decide(call(name, **args), path)) == "deny", name
 
 
+def test_a_closed_browser_gets_its_own_message_not_the_pause_one(tmp_path):
+    path = control(tmp_path)
+    os.remove(path)
+    answer = gate.decide(call("browser_snapshot"), path)
+    reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert verdict(answer) == "deny"
+    assert "was closed" in reason and "took the browser back" not in reason
+    # an altered file is still the pause, not "closed"
+    bad = control(tmp_path, raw="nope")
+    reason = gate.decide(call("browser_snapshot"), bad)["hookSpecificOutput"][
+        "permissionDecisionReason"
+    ]
+    assert "took the browser back" in reason
+
+
 def test_an_unknown_mode_falls_back_to_guide(tmp_path):
     path = control(tmp_path, raw='{"mode": "root", "paused": false}')
     assert gate.decide(call("browser_snapshot"), path) is None
@@ -542,3 +557,31 @@ def test_the_new_routes_need_the_gates(home, fake_claude, api, fake_browser):
         ("/v1/browser/b-0123456789ab/control", {"paused": True}),
     ]:
         assert a.client.post(path, headers=bare, json=body).status_code == 403
+
+
+@posix_only
+def test_a_browser_closed_while_the_window_runs_is_noticed_at_the_next_message(
+    home, fake_claude, api, fake_browser
+):
+    a = api(_both_apps())
+    bid = a.call("POST", "/v1/browser/open").json()["id"]
+    sid = _new(a, home, browser=bid)["id"]
+    url = f"/v1/claude/sessions/{sid}/message"
+    a.call("POST", url, json={"text": "hello"})
+    a.wait(sid, lambda evs: any(e.get("type") == "result" for e in evs))
+    session = a.client.app.state.claude_manager.sessions[sid]
+    assert session.proc is not None and session.proc.returncode is None  # still alive
+    assert a.call("POST", "/v1/browser/close", json={"id": bid}).json()["closed"]
+    # the summary no longer claims a browser that is gone
+    assert a.call("GET", f"/v1/claude/sessions/{sid}").json()["browser"] is None
+    a.call("POST", url, json={"text": "again"})
+    evs = a.wait(
+        sid,
+        lambda evs: sum(e.get("type") == "result" for e in evs) >= 2,
+    )
+    assert [e for e in evs if e.get("kind") == "browser_gone"]
+    assert session.browser is None
+    # it started again without the link (the fake records each start)
+    starts = [json.loads(x) for x in fake_claude.read_text().splitlines()]
+    assert len(starts) == 2
+    assert "--cdp-endpoint" not in json.dumps(starts[1]["argv"])
