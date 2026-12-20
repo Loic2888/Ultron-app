@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import http.server
 import json
@@ -163,6 +164,21 @@ def test_only_loopback_cdp_addresses_are_accepted():
             browser_cdp.loopback_endpoint(bad)
 
 
+def _jpeg(width, height, before=b""):
+    sof = b"\xff\xc0\x00\x11\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big")
+    raw = b"\xff\xd8" + before + sof + b"\x03" + b"\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    return base64.b64encode(raw).decode()
+
+
+def test_jpeg_size_is_read_from_the_header():
+    assert browser_cdp.jpeg_size(_jpeg(1280, 800)) == (1280, 800)
+    # a segment before the frame header (APP0 / comment) is skipped
+    app0 = b"\xff\xe0\x00\x10" + b"JFIF\x00" + b"\x00" * 9
+    assert browser_cdp.jpeg_size(_jpeg(3840, 2160, before=app0)) == (3840, 2160)
+    for bad in ("", "!!!", base64.b64encode(b"not a jpeg at all....").decode()):
+        assert browser_cdp.jpeg_size(bad) is None
+
+
 # -- the real page ---------------------------------------------------------------
 
 
@@ -187,6 +203,53 @@ async def test_stream_gives_the_state_then_frames(page, base, browser):
     frame = next(m for m in seen if m["type"] == "frame")
     assert (frame["width"], frame["height"]) == (1280, 800)
     assert frame["data"].startswith("/9j/")  # a JPEG
+    # the label is the truth: the pixels of the picture have the size announced
+    assert browser_cdp.jpeg_size(frame["data"]) == (1280, 800)
+
+
+async def first_frame(page):
+    token = page.attach_viewer()
+
+    async def gone():
+        return False
+
+    async def read():
+        async for chunk in page.frames(token, gone):
+            for line in chunk.splitlines():
+                msg = json.loads(line)
+                if msg["type"] == "frame":
+                    return msg
+
+    return await asyncio.wait_for(read(), 10)
+
+
+@real_chromium
+@drive
+async def test_every_picture_has_the_size_of_the_view(page, base, browser):
+    await load(page, base)
+    for size in [(1280, 800), (800, 600), (1000, 1400), (1280, 800)]:
+        if size != page.view:
+            await page.resize(*size)
+        frame = await first_frame(page)
+        assert (frame["width"], frame["height"]) == size
+        assert browser_cdp.jpeg_size(frame["data"]) == size
+
+
+@real_chromium
+@drive
+async def test_the_bottom_of_the_page_is_in_the_picture(page, base, browser):
+    # a bar fixed at the very bottom must be visible: the picture is not cropped
+    await load(page, base)
+    await js(
+        page,
+        "var d=document.createElement('div');d.style.cssText='position:fixed;"
+        "bottom:0;left:0;width:100%;height:20px;background:#f00';"
+        "document.body.appendChild(d)",
+    )
+    await asyncio.sleep(0.5)
+    frame = await first_frame(page)
+    assert browser_cdp.jpeg_size(frame["data"]) == (1280, 800)
+    assert await js(page, "innerHeight") == 800
 
 
 @real_chromium
@@ -363,6 +426,24 @@ async def test_the_second_viewer_replaces_the_first(page, base, browser):
         lines += [json.loads(x)["type"] for x in chunk.splitlines()]
     assert lines[-1] == "replaced"
     assert second is page.viewer
+
+
+@real_chromium
+@drive
+async def test_a_viewer_that_leaves_is_forgotten(page, base, browser):
+    await load(page, base)
+    token = page.attach_viewer()
+
+    async def gone():
+        return True  # the screen disconnected
+
+    assert [x async for x in page.frames(token, gone)]
+    assert page.viewer is None  # the title poll rests
+    newer = page.attach_viewer()
+    stale = page.frames(token, gone)  # an old stream ending later must not evict it
+    async for _ in stale:
+        pass
+    assert page.viewer is newer
 
 
 @real_chromium

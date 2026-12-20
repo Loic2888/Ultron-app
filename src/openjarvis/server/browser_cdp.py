@@ -23,8 +23,10 @@ The CDP address must be a loopback one: nothing else is ever contacted.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
+import struct
 import time
 import urllib.request
 from typing import Any, Optional
@@ -48,6 +50,7 @@ CDP_TIMEOUT = 15.0
 MAX_URL = 4096
 MAX_TEXT = 20_000
 MAX_WHEEL = 5000
+MAX_SIZE_RETRIES = 3  # restarts of the stream when the pictures have the wrong size
 MAX_MESSAGE = 32 * 1024 * 1024  # one CDP message (a frame is ~10-100 KB)
 
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
@@ -93,6 +96,28 @@ def normalize_url(raw: str) -> str:
     return ("http://" if _LOCAL.match(text) else "https://") + text
 
 
+def jpeg_size(data_b64: str) -> Optional[tuple[int, int]]:
+    """Real (width, height) of a base64 JPEG, from its header (None if unreadable)."""
+    try:
+        raw = base64.b64decode(data_b64[:4096] + "=" * (-len(data_b64[:4096]) % 4))
+    except ValueError:
+        return None
+    i = 2
+    while i + 9 < len(raw):
+        if raw[i] != 0xFF:
+            i += 1
+            continue
+        marker = raw[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):  # start of frame
+            height, width = struct.unpack(">HH", raw[i + 5 : i + 9])
+            return width, height
+        if marker == 0xD8 or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            i += 2
+            continue
+        i += 2 + struct.unpack(">H", raw[i + 2 : i + 4])[0]
+    return None
+
+
 def loopback_endpoint(endpoint: str) -> str:
     """The CDP endpoint, only if it really is on this machine."""
     parsed = urlparse(endpoint)
@@ -119,7 +144,10 @@ class CdpPage:
         self.closed = False
         self.cond = asyncio.Condition()
         self.frame: Optional[str] = None  # newest JPEG, base64
+        self.frame_size = DEFAULT_VIEW  # real size of ``frame`` (read from the JPEG)
         self.frame_seq = 0
+        self._size_retries = 0
+        self._restarting = False
         self.state_seq = 0
         self.viewer: object = None
         self.url = "about:blank"
@@ -293,10 +321,7 @@ class CdpPage:
         ):
             # acknowledge at once (Chromium waits for it), keep only the newest
             self.loop.create_task(self._ack(params["sessionId"]))
-            async with self.cond:
-                self.frame = params["data"]
-                self.frame_seq += 1
-                self.cond.notify_all()
+            await self._on_frame(params["data"])
         elif method == "Page.frameNavigated" and not params["frame"].get("parentId"):
             self.url = params["frame"].get("url", self.url)
             await self._changed(history=True)
@@ -341,6 +366,36 @@ class CdpPage:
             if title != self.title:
                 self.title = title
                 await self._changed()
+
+    async def _on_frame(self, data: str) -> None:
+        """Keep the newest frame, but only if its pixels match the view.
+
+        Chromium can start the stream before the view size is applied: the
+        pictures then have another size than the page (1280x657 for a 1280x800
+        view), and every click below the picture would miss. The real size is
+        read from the JPEG itself ; on a mismatch the stream is restarted (a
+        few times), and the size sent to the screen is always the real one.
+        """
+        size = jpeg_size(data) or self.view
+        if size != self.view and self._size_retries < MAX_SIZE_RETRIES:
+            if not self._restarting:
+                self._size_retries += 1
+                self._restarting = True
+                self.loop.create_task(self._restart_view())
+            return
+        async with self.cond:
+            self.frame, self.frame_size = data, size
+            self.frame_seq += 1
+            self.cond.notify_all()
+
+    async def _restart_view(self) -> None:
+        try:
+            await self._page("Page.stopScreencast")
+            await self._start_view()
+        except BrowserError:
+            pass
+        finally:
+            self._restarting = False
 
     async def _ack(self, session_id: int) -> None:
         try:
@@ -504,6 +559,8 @@ class CdpPage:
         if (w, h) == self.view:
             return
         self.view = (w, h)
+        self.frame = None  # the old picture has the old size
+        self._size_retries = 0
         await self._page("Page.stopScreencast")
         await self._start_view()
         await self._changed()
@@ -517,6 +574,14 @@ class CdpPage:
 
     async def frames(self, token: object, is_gone: Any):
         """NDJSON lines for one viewer: frames (newest only), state, keepalives."""
+        try:
+            async for chunk in self._frames(token, is_gone):
+                yield chunk
+        finally:
+            if self.viewer is token:  # nobody watches: the title poll can rest
+                self.viewer = None
+
+    async def _frames(self, token: object, is_gone: Any):
         sent_frame = sent_state = -1
         last = 0.0
         yield _line({"type": "state", **self.state()})
@@ -545,8 +610,8 @@ class CdpPage:
                                 {
                                     "type": "frame",
                                     "seq": sent_frame,
-                                    "width": self.view[0],
-                                    "height": self.view[1],
+                                    "width": self.frame_size[0],
+                                    "height": self.frame_size[1],
                                     "data": self.frame,
                                 }
                             )
