@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-from typing import Any
+from typing import Any, Optional
 
 try:
     from fastapi import APIRouter, HTTPException, Request
+    from fastapi.responses import StreamingResponse
     from pydantic import BaseModel
 except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for browser routes")
 
-from openjarvis.server import browser_host, browser_mcp, journal
+from openjarvis.server import browser_cdp, browser_host, browser_mcp, journal
 from openjarvis.server.workspace_routes import guard
 
 
@@ -26,6 +27,31 @@ class BrowserBody(BaseModel):
 
 class CloseBody(BaseModel):
     id: str
+
+
+class InputBody(BaseModel):
+    kind: str  # "mouse" | "key" | "text"
+    action: Optional[str] = None
+    x: Optional[float] = None
+    y: Optional[float] = None
+    dx: Optional[float] = None
+    dy: Optional[float] = None
+    button: Optional[str] = None
+    clicks: Optional[int] = None
+    key: Optional[str] = None
+    code: Optional[str] = None
+    text: Optional[str] = None
+    modifiers: Optional[int] = None
+
+
+class NavigateBody(BaseModel):
+    url: Optional[str] = None
+    action: Optional[str] = None  # back | forward | reload | stop
+
+
+class ResizeBody(BaseModel):
+    width: float
+    height: float
 
 
 REAP_EVERY_SECONDS = 60.0
@@ -105,5 +131,68 @@ def create_browser_router() -> APIRouter:
             "browsers": await asyncio.to_thread(mgr.list),
             "max": mgr.max_browsers,
         }
+
+    async def page_of(request: Request, bid: str) -> browser_cdp.CdpPage:
+        mgr = browser_host.manager(request.app)
+        try:
+            return await browser_cdp.page_for(mgr.get(bid))
+        except browser_host.BrowserError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+    async def run(call: Any) -> dict[str, Any]:
+        try:
+            await call
+        except browser_host.BrowserError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @router.get("/v1/browser/{bid}/state")
+    async def view_state(request: Request, bid: str) -> dict[str, Any]:
+        guard(request)
+        return (await page_of(request, bid)).state()
+
+    @router.get("/v1/browser/{bid}/frames")
+    async def view_frames(request: Request, bid: str) -> StreamingResponse:
+        guard(request)
+        page = await page_of(request, bid)
+        token = page.attach_viewer()
+        return StreamingResponse(
+            page.frames(token, request.is_disconnected),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    @router.post("/v1/browser/{bid}/input")
+    async def view_input(request: Request, bid: str, body: InputBody) -> dict[str, Any]:
+        # never logged, never journaled: it can be a password
+        guard(request)
+        page = await page_of(request, bid)
+        data = body.model_dump(exclude_none=True)
+        handler = {"mouse": page.mouse, "key": page.key, "text": page.text}.get(
+            body.kind
+        )
+        if handler is None:
+            raise HTTPException(status_code=400, detail="Unknown input kind.")
+        return await run(handler(data))
+
+    @router.post("/v1/browser/{bid}/navigate")
+    async def view_navigate(
+        request: Request, bid: str, body: NavigateBody
+    ) -> dict[str, Any]:
+        guard(request)
+        page = await page_of(request, bid)
+        if body.url is not None:
+            return await run(page.navigate(body.url))
+        if body.action is not None:
+            return await run(page.history(body.action))
+        raise HTTPException(status_code=400, detail="Give an address or an action.")
+
+    @router.post("/v1/browser/{bid}/resize")
+    async def view_resize(
+        request: Request, bid: str, body: ResizeBody
+    ) -> dict[str, Any]:
+        guard(request)
+        page = await page_of(request, bid)
+        return await run(page.resize(body.width, body.height))
 
     return router
