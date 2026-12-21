@@ -130,6 +130,7 @@ def test_public_view_never_shows_the_address_or_folder(mgr):
         "mode",
         "paused",
         "pause_reason",
+        "persistent",
     }
 
 

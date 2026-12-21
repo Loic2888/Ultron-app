@@ -18,11 +18,16 @@ except ImportError:  # pragma: no cover - fastapi is a server extra
     raise ImportError("fastapi is required for browser routes")
 
 from openjarvis.server import browser_cdp, browser_host, browser_mcp, journal
-from openjarvis.server.workspace_routes import guard
+from openjarvis.server.workspace_routes import CONFIRM_TTL, Confirmations, guard
 
 
 class BrowserBody(BaseModel):
-    enabled: bool
+    enabled: Optional[bool] = None
+    persistent_profile: Optional[bool] = None  # keep the sign-ins of the Browser tab
+
+
+class ClearBody(BaseModel):
+    token: str
 
 
 class CloseBody(BaseModel):
@@ -92,6 +97,7 @@ def install_browser_cleanup(app: Any) -> None:
 
 def create_browser_router() -> APIRouter:
     router = APIRouter(tags=["browser"])
+    confirmations = Confirmations()
 
     @router.get("/v1/browser/settings")
     async def get_settings(request: Request) -> dict[str, Any]:
@@ -101,12 +107,52 @@ def create_browser_router() -> APIRouter:
     @router.put("/v1/browser/settings")
     async def put_settings(request: Request, body: BrowserBody) -> dict[str, Any]:
         guard(request)
-        browser_mcp.set_enabled(body.enabled)
-        journal.log(
-            "agents",
-            f"Navigateur headless : {'activé' if body.enabled else 'désactivé'}",
-        )
+        if body.enabled is None and body.persistent_profile is None:
+            raise HTTPException(status_code=400, detail="Nothing to change.")
+        if body.enabled is not None:
+            browser_mcp.set_enabled(body.enabled)
+            journal.log(
+                "agents",
+                f"Navigateur headless : {'activé' if body.enabled else 'désactivé'}",
+            )
+        if body.persistent_profile is not None:
+            browser_mcp.set_profile_persistent(body.persistent_profile)
+            journal.log(
+                "agents",
+                "Profil du navigateur : "
+                + ("connexions gardées" if body.persistent_profile else "jetable"),
+            )
         return browser_mcp.status()
+
+    # Clearing the kept profile: two steps like deleting a file (what will happen and
+    # a one-shot token, then the move to ~/.jarvis-trash, which is recoverable).
+
+    @router.post("/v1/browser/profile/prepare-clear")
+    async def prepare_clear(request: Request) -> dict[str, Any]:
+        guard(request)
+        info = browser_host.profile_info()
+        if not info["exists"]:
+            raise HTTPException(status_code=404, detail="There is no profile to clear.")
+        return {
+            "token": confirmations.issue("browser-profile-clear", "profile"),
+            "expires_in": int(CONFIRM_TTL),
+            "summary": info,
+        }
+
+    @router.post("/v1/browser/profile/clear")
+    async def clear_profile(request: Request, body: ClearBody) -> dict[str, Any]:
+        guard(request)
+        if not confirmations.consume(body.token, "browser-profile-clear", "profile"):
+            raise HTTPException(
+                status_code=403, detail="This needs the confirmation of the owner."
+            )
+        mgr = browser_host.manager(request.app)
+        try:
+            moved = await asyncio.to_thread(mgr.clear_profile)
+        except browser_host.BrowserError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        journal.log("agents", "Profil du navigateur déplacé vers la corbeille")
+        return {"moved_to": moved, "settings": browser_mcp.status()}
 
     @router.post("/v1/browser/open")
     async def open_browser(request: Request) -> dict[str, Any]:
