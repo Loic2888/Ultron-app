@@ -41,6 +41,7 @@ from openjarvis.server.terminal_http import (
 )
 from openjarvis.server.terminal_routes import create_terminal_router
 from openjarvis.server.upload_router import router as upload_router
+from openjarvis.server.voice_routes import create_voice_router
 from openjarvis.server.workspace_routes import create_workspace_router
 
 logger = logging.getLogger(__name__)
@@ -472,6 +473,7 @@ def create_app(
     app.include_router(research_router)
     app.include_router(create_terminal_router())
     app.include_router(create_terminal_http_router())
+    app.include_router(create_voice_router())
     install_terminal_cleanup(app)
     app.include_router(create_workspace_router())
     app.include_router(create_claude_router())
