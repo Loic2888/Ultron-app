@@ -27,7 +27,7 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from openjarvis.server import browser_mcp
 from openjarvis.server.terminal_routes import terminal_env
@@ -118,6 +118,10 @@ class Browser:
         self.port = port
         self.started = time.time()
         self.last_used = time.monotonic()
+        # the CDP view of the page (see ``browser_cdp``), created on first use
+        self.page: Any = None
+        self.page_lock: Any = None
+        self.closers: list[Callable[[], None]] = []
 
     @property
     def alive(self) -> bool:
@@ -140,6 +144,12 @@ class Browser:
         }
 
     def stop(self) -> None:
+        for closer in self.closers:
+            try:
+                closer()
+            except Exception:  # a failing closer must not keep Chromium alive
+                pass
+        self.closers.clear()
         _kill_group(self.proc)
         shutil.rmtree(self.profile, ignore_errors=True)
 
@@ -275,8 +285,7 @@ class BrowserManager:
 
     def _drop_dead(self) -> None:
         for bid in [k for k, b in self._browsers.items() if not b.alive]:
-            browser = self._browsers.pop(bid)
-            shutil.rmtree(browser.profile, ignore_errors=True)
+            self._browsers.pop(bid).stop()
 
     def reap(self, idle_seconds: float = IDLE_SECONDS) -> list[str]:
         """Stop the browsers nobody used for ``idle_seconds``; return their ids."""
