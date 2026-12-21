@@ -32,16 +32,18 @@ export function DictationButton({ onText, disabled = false }: { onText: (text: s
 
   const unavailable = possible === false;
   const recording = state === 'recording';
-  const busy = state === 'transcribing';
+  const busy = state === 'transcribing' || state === 'starting';
   const red = '#ef4444';
 
   const title = unavailable
     ? `Voice input is not available on this machine${why ? `: ${why}` : ' (it needs faster-whisper)'}`
     : recording
       ? 'Stop and write what you said in the message box'
-      : busy
-        ? 'Writing down what you said…'
-        : 'Dictate: click, speak, click again. Recorded here and written down on this machine; nothing is sent until you press Send.';
+      : state === 'starting'
+        ? 'Waiting for the microphone…'
+        : busy
+          ? 'Writing down what you said…'
+          : 'Dictate: click, speak, click again. Recorded here and written down on this machine; nothing is sent until you press Send.';
 
   return (
     <>
