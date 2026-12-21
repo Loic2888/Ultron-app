@@ -71,7 +71,11 @@ def read_control(path: str) -> dict:
     if not isinstance(raw, dict):
         return {"mode": "guide", "paused": True}
     mode = raw.get("mode") if raw.get("mode") in ("guide", "act") else "guide"
-    return {"mode": mode, "paused": raw.get("paused") is not False}
+    return {
+        "mode": mode,
+        "paused": raw.get("paused") is not False,
+        "reason": raw.get("reason") if raw.get("reason") == "secret" else "",
+    }
 
 
 def _linked(name: str, args: dict, control: dict) -> dict | None:
@@ -81,6 +85,13 @@ def _linked(name: str, args: dict, control: dict) -> dict | None:
             "deny",
             "The browser of this tab was closed. Tell the user to open a new one in "
             "the Browser tab. Do not retry.",
+        )
+    if control["paused"] and control.get("reason") == "secret":
+        return _answer(
+            "deny",
+            "A secret may be showing in this browser (a password or payment field, or "
+            "a key on the page), so it is closed to you until the user gives it back. "
+            "Do not retry; tell the user you are waiting.",
         )
     if control["paused"]:
         return _answer(

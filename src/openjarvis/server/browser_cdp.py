@@ -26,6 +26,7 @@ import asyncio
 import base64
 import json
 import re
+import secrets
 import struct
 import time
 import urllib.request
@@ -37,6 +38,7 @@ try:
 except ImportError:  # pragma: no cover - websockets is a server dependency
     raise ImportError("websockets is required for the browser view")
 
+from openjarvis.server import browser_guide
 from openjarvis.server.browser_host import Browser, BrowserError
 
 DEFAULT_VIEW = (1280, 800)
@@ -46,6 +48,8 @@ MAX_FPS = 20.0
 JPEG_QUALITY = 60
 KEEPALIVE_SECONDS = 15.0
 TITLE_POLL_SECONDS = 2.0
+GUIDE_POLL_SECONDS = 0.3
+SECRET_POLL_SECONDS = 1.0
 CDP_TIMEOUT = 15.0
 MAX_URL = 4096
 MAX_TEXT = 20_000
@@ -159,6 +163,10 @@ class CdpPage:
         self._ws: Any = None
         self._reader: Optional[asyncio.Task[None]] = None
         self._poller: Optional[asyncio.Task[None]] = None
+        self._guide_task: Optional[asyncio.Task[None]] = None
+        self._secret_task: Optional[asyncio.Task[None]] = None
+        self._binding = browser_guide.binding_name(secrets.token_hex(8))
+        self.guide = browser_guide.Guide(self)
         self._next_id = 0
         self._waiters: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._session = ""
@@ -188,7 +196,13 @@ class CdpPage:
             # after attaching: the existing targets must not look like popups
             await self._send("Target.setDiscoverTargets", {"discover": True})
             await self._start_view()
+            await self._watch_secret_fields()
+            self.browser.on_control = lambda: self.loop.call_soon_threadsafe(
+                lambda: self.loop.create_task(self._changed())
+            )
             self._poller = self.loop.create_task(self._poll_title())
+            self._guide_task = self.loop.create_task(self._guide_loop())
+            self._secret_task = self.loop.create_task(self._secret_loop())
         except BaseException:
             self.shutdown()
             raise
@@ -244,8 +258,11 @@ class CdpPage:
         self.closed = True
         if self._reader is not None:
             self._reader.cancel()
-        if self._poller is not None:
-            self._poller.cancel()
+        for task in (self._poller, self._guide_task, self._secret_task):
+            if task is not None:
+                task.cancel()
+        if self.browser.on_control is not None:
+            self.browser.on_control = None
         if self._ws is not None:
             self.loop.create_task(self._close_ws())
         for fut in self._waiters.values():
@@ -324,7 +341,10 @@ class CdpPage:
             await self._on_frame(params["data"])
         elif method == "Page.frameNavigated" and not params["frame"].get("parentId"):
             self.url = params["frame"].get("url", self.url)
+            await self.guide.on_navigated(self.url)
             await self._changed(history=True)
+        elif method == "Runtime.bindingCalled" and params.get("name") == self._binding:
+            self.secret_on_screen()
         elif method == "Page.navigatedWithinDocument":
             self.url = params.get("url", self.url)
             await self._changed(history=True)
@@ -345,6 +365,59 @@ class CdpPage:
             await self._on_target(params["targetInfo"])
         elif method == "Target.targetCreated":
             await self._on_target(params["targetInfo"])
+
+    async def evaluate(self, js: str, *args: Any) -> Any:
+        """Run a function of ours in the page and return its (JSON) value."""
+        call = f"({js})(" + ", ".join(json.dumps(a) for a in args) + ")"
+        result = await self._page(
+            "Runtime.evaluate", {"expression": call, "returnByValue": True}
+        )
+        if result.get("exceptionDetails"):
+            raise BrowserError("The page did not allow that.", status=502)
+        return result.get("result", {}).get("value")
+
+    async def _watch_secret_fields(self) -> None:
+        """A password or payment field with the focus closes the browser to the AI."""
+        await self._page("Runtime.enable")  # bindingCalled needs the domain on
+        await self._page("Runtime.addBinding", {"name": self._binding})
+        source = browser_guide.secret_focus_script(self._binding)
+        await self._page("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+        try:
+            await self._page("Runtime.evaluate", {"expression": source})
+        except BrowserError:
+            pass
+
+    def secret_on_screen(self) -> None:
+        """Close the browser to the AI (a secret may show); the screen hears of it."""
+        if self.browser.auto_pause("secret"):
+            self.loop.create_task(self.guide.record({"kind": "secret"}))
+            self.loop.create_task(self.guide.clear())
+
+    async def _guide_loop(self) -> None:
+        """Keep the ring on its element while the page scrolls or changes."""
+        while not self.closed:
+            await asyncio.sleep(GUIDE_POLL_SECONDS)
+            if self.guide.steps:
+                try:
+                    await self.guide.refresh()
+                except BrowserError:
+                    pass
+
+    async def _secret_loop(self) -> None:
+        """A key shown in the page text closes the browser to the AI at once."""
+        while not self.closed:
+            await asyncio.sleep(SECRET_POLL_SECONDS)
+            b = self.browser
+            if not b.linked or b.paused or time.monotonic() < b.secret_grace_until:
+                continue
+            try:
+                text = await self.evaluate(browser_guide.PAGE_TEXT_JS_FN)
+            except BrowserError:
+                continue
+            if isinstance(text, str) and await asyncio.to_thread(
+                browser_guide.has_secret, text
+            ):
+                self.secret_on_screen()
 
     async def _poll_title(self) -> None:
         """Chromium sends no event when a script changes the title: look every 2 s.
@@ -459,6 +532,9 @@ class CdpPage:
             "width": self.view[0],
             "height": self.view[1],
             "dialog": self.dialog,
+            "mode": self.browser.mode,
+            "paused": self.browser.paused,
+            "pause_reason": self.browser.pause_reason,
         }
 
     # -- input ----------------------------------------------------------------
@@ -490,6 +566,11 @@ class CdpPage:
                 if action != "move"
                 else 0,
             )
+        if action == "down":
+            try:  # who is under the pointer, and is it what the guide points at
+                await self.guide.on_mouse_down(x, y)
+            except BrowserError:
+                pass
         await self._page("Input.dispatchMouseEvent", params)
 
     async def key(self, body: dict[str, Any]) -> None:
@@ -582,7 +663,7 @@ class CdpPage:
                 self.viewer = None
 
     async def _frames(self, token: object, is_gone: Any):
-        sent_frame = sent_state = -1
+        sent_frame = sent_state = sent_guide = -1
         last = 0.0
         yield _line({"type": "state", **self.state()})
         sent_state = self.state_seq
@@ -600,6 +681,9 @@ class CdpPage:
                 if self.state_seq != sent_state:
                     sent_state = self.state_seq
                     out.append(_line({"type": "state", **self.state()}))
+                if self.guide.version != sent_guide:
+                    sent_guide = self.guide.version
+                    out.append(_line({"type": "guide", "guide": self.guide.view()}))
                 if self.frame is not None and self.frame_seq != sent_frame:
                     wait = last + 1.0 / MAX_FPS - time.monotonic()
                     if wait <= 0:

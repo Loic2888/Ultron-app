@@ -129,6 +129,12 @@ class Browser:
         # the user took the hand back, every browser tool is refused.
         self.mode = "guide"
         self.paused = False
+        self.pause_reason = (
+            ""  # "" = the user took it ; "secret" = closed automatically
+        )
+        self.secret_grace_until = 0.0  # the secret watch rests until then
+        self.linked: set[str] = set()  # ids of the windows sharing this page
+        self.on_control: Optional[Callable[[], None]] = None  # the page redraws
         self.control_file = profile / CONTROL_FILE
         self._write_control()
 
@@ -148,7 +154,14 @@ class Browser:
         tmp = self.control_file.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as handle:
-            json.dump({"mode": self.mode, "paused": self.paused}, handle)
+            json.dump(
+                {
+                    "mode": self.mode,
+                    "paused": self.paused,
+                    "reason": self.pause_reason,
+                },
+                handle,
+            )
         os.replace(tmp, self.control_file)
 
     def set_control(
@@ -159,8 +172,36 @@ class Browser:
                 raise BrowserError("Unknown mode.")
             self.mode = mode
         if paused is not None:
+            was = self.paused
             self.paused = bool(paused)
+            self.pause_reason = ""
+            if was and not self.paused:
+                # The user handed it back on purpose: do not close it again at once
+                # for the same key still on the screen.
+                self.secret_grace_until = time.monotonic() + 60.0
         self._write_control()
+        self._notify()
+
+    def auto_pause(self, reason: str = "secret") -> bool:
+        """Close the browser to the windows because a secret may be showing.
+
+        Only when a window shares the page, it is not already paused, and the user
+        did not just hand it back. True when it was paused now.
+        """
+        if not self.linked or self.paused or time.monotonic() < self.secret_grace_until:
+            return False
+        self.paused = True
+        self.pause_reason = reason
+        self._write_control()
+        self._notify()
+        return True
+
+    def _notify(self) -> None:
+        if self.on_control is not None:
+            try:
+                self.on_control()
+            except Exception:  # the page may be gone: the control file is written
+                pass
 
     def public(self) -> dict[str, Any]:
         """What the screen may know: never the address or the profile folder."""
@@ -171,6 +212,7 @@ class Browser:
             "alive": self.alive,
             "mode": self.mode,
             "paused": self.paused,
+            "pause_reason": self.pause_reason,
         }
 
     def stop(self) -> None:
