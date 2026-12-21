@@ -1,0 +1,96 @@
+/**
+ * Pure helpers of the Browser tab: where a click lands on the page, what a key
+ * press becomes, how big the page should be. No React, no network, so it is
+ * easy to test. The server draws the page at a fixed size and the picture has
+ * exactly that size, so a point of the picture is a point of the page once the
+ * on-screen scaling is undone.
+ */
+import type { InputMessage } from '../../lib/browserApi';
+
+/** The sizes the server accepts for the page (server/browser_cdp.py). */
+export const MIN_VIEW = { width: 320, height: 240 };
+export const MAX_VIEW = { width: 3840, height: 2160 };
+
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where a pointer is on the page, in page pixels (rounded, kept inside). The
+ * picture is stretched over `box`, so the scale is page size / on-screen size.
+ * Null when the box or the page has no size yet.
+ */
+export function pointOnPage(
+  clientX: number,
+  clientY: number,
+  box: Box,
+  page: { width: number; height: number },
+): { x: number; y: number } | null {
+  if (!(box.width > 0 && box.height > 0 && page.width > 0 && page.height > 0)) return null;
+  const x = Math.round(((clientX - box.left) / box.width) * page.width);
+  const y = Math.round(((clientY - box.top) / box.height) * page.height);
+  return {
+    x: Math.max(0, Math.min(page.width - 1, x)),
+    y: Math.max(0, Math.min(page.height - 1, y)),
+  };
+}
+
+/** The page size to ask for so that, shown as is, it fills `box`: whole pixels inside the server limits. */
+export function fitView(box: { width: number; height: number }): { width: number; height: number } {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v) || lo));
+  return {
+    width: clamp(box.width, MIN_VIEW.width, MAX_VIEW.width),
+    height: clamp(box.height, MIN_VIEW.height, MAX_VIEW.height),
+  };
+}
+
+export const sameView = (a: { width: number; height: number }, b: { width: number; height: number }): boolean =>
+  a.width === b.width && a.height === b.height;
+
+/** DOM button number → name the server knows. */
+export function buttonName(button: number): 'left' | 'middle' | 'right' {
+  return button === 1 ? 'middle' : button === 2 ? 'right' : 'left';
+}
+
+interface ModifierKeys {
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}
+
+/** CDP modifier bits: Alt 1, Ctrl 2, Meta 4, Shift 8. */
+export const modifiersOf = (e: ModifierKeys): number =>
+  (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+
+interface KeyLike extends ModifierKeys {
+  key: string;
+  code: string;
+  isComposing?: boolean;
+}
+
+/**
+ * What a key press becomes for the page, or null when it must not be sent:
+ * an input method at work (its result arrives as text), dead or unknown keys,
+ * and Ctrl/Cmd+V (the browser's paste event carries the clipboard text).
+ */
+export function keyMessage(e: KeyLike, action: 'down' | 'up'): InputMessage | null {
+  if (e.isComposing || e.key === 'Process' || e.key === 'Dead' || e.key === 'Unidentified' || !e.key) return null;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return null;
+  return {
+    kind: 'key',
+    action,
+    key: e.key.slice(0, 32),
+    code: e.code ? e.code.slice(0, 32) : undefined,
+    modifiers: modifiersOf(e),
+  };
+}
+
+/** What the address bar shows: nothing for a blank page. */
+export const displayAddress = (url: string): string => (url === 'about:blank' ? '' : url);
+
+/** Mouse-move events are dropped when this many requests are already waiting. */
+export const MAX_PENDING_MOVES = 4;

@@ -4,7 +4,7 @@
  * to test. Every function returns a new state and never mutates its input.
  */
 
-export type TabKind = 'claude' | 'editor' | 'terminal' | 'artifact' | 'artifacts';
+export type TabKind = 'claude' | 'editor' | 'terminal' | 'artifact' | 'artifacts' | 'browser';
 
 export interface Tab {
   id: number;
@@ -18,10 +18,15 @@ export interface Tab {
   shell?: string;
   /** Artifact id (viewer tabs only). */
   artifact?: string;
+  /** Id of the browser on the server (browser tabs only): lets a reloaded page find it again. */
+  browser?: string;
 }
 
 /** A shell id as the server makes it (uuid4 hex): anything else is not trusted. */
 export const isShellId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+
+/** A browser id as the server makes it (`b-` and 12 hex digits): anything else is not trusted. */
+export const isBrowserId = (v: unknown): v is string => typeof v === 'string' && /^b-[0-9a-f]{12}$/.test(v);
 
 export interface RepoRef {
   path: string;
@@ -151,6 +156,31 @@ export function openArtifact(s: WorkspaceState, repo: string, artifactId: string
   const tab: Tab = { id: s.nextId, kind: 'artifact', title: title.slice(0, 40) || 'Artifact', artifact: artifactId };
   const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
   return { ...next, nextId: s.nextId + 1 };
+}
+
+/** A new browser tab (several can be open); its server browser is started by the tab itself. */
+export function addBrowserTab(s: WorkspaceState, repo: string): WorkspaceState {
+  const session = s.sessions[repo];
+  if (!session) return s;
+  const tab: Tab = { id: s.nextId, kind: 'browser', title: 'Browser' };
+  const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
+  return { ...next, nextId: s.nextId + 1 };
+}
+
+/** Remembers which server browser a tab shows (also replaces one the server no longer has). */
+export function setBrowserId(s: WorkspaceState, repo: string, id: number, browser: string): WorkspaceState {
+  if (!isBrowserId(browser)) return s;
+  const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
+  if (!tab || tab.browser === browser) return s; // nothing to change: the same state, no re-render
+  return withSession(s, repo, (x) => ({ ...x, tabs: x.tabs.map((t) => (t.id === id ? { ...t, browser } : t)) }));
+}
+
+/** The tab is named after the page ("Browser" while there is no title). */
+export function setBrowserTitle(s: WorkspaceState, repo: string, id: number, title: string): WorkspaceState {
+  const label = title.trim().slice(0, 40) || 'Browser';
+  const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
+  if (!tab || tab.title === label) return s;
+  return withSession(s, repo, (x) => ({ ...x, tabs: x.tabs.map((t) => (t.id === id ? { ...t, title: label } : t)) }));
 }
 
 export const newChatKey = (): string =>
@@ -302,7 +332,9 @@ export function toPersisted(s: WorkspaceState): unknown {
     { tabs: Tab[]; activeTab: number | null; terms: Tab[]; activeTerm: number | null }
   > = {};
   for (const [repo, x] of Object.entries(s.sessions)) {
-    const tabs = x.tabs.filter((t) => t.kind === 'editor' || (t.kind === 'claude' && t.chat));
+    const tabs = x.tabs.filter(
+      (t) => t.kind === 'editor' || (t.kind === 'claude' && t.chat) || (t.kind === 'browser' && isBrowserId(t.browser)),
+    );
     const terms = x.terms
       .filter((t) => isShellId(t.shell))
       .map((t): Tab => ({ id: t.id, kind: 'terminal', title: t.title, shell: t.shell }));
@@ -364,6 +396,20 @@ export function fromPersisted(raw: unknown): WorkspaceState {
         !tabs.some((x) => x.id === t.id || (x.kind === 'editor' && x.path === t.path))
       ) {
         tabs.push({ id: t.id, kind: 'editor', title: basename(t.path), path: t.path });
+        maxId = Math.max(maxId, t.id);
+        continue;
+      }
+      if (
+        isRecord(t) &&
+        t.kind === 'browser' &&
+        typeof t.id === 'number' &&
+        Number.isInteger(t.id) &&
+        t.id > 0 &&
+        isBrowserId(t.browser) &&
+        typeof t.title === 'string' &&
+        !tabs.some((x) => x.id === t.id || (x.kind === 'browser' && x.browser === t.browser))
+      ) {
+        tabs.push({ id: t.id, kind: 'browser', title: t.title.slice(0, 40) || 'Browser', browser: t.browser });
         maxId = Math.max(maxId, t.id);
       }
     }

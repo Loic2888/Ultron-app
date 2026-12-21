@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Plus, SquareTerminal, X, FileCode2, Cpu, Layers, Sparkles } from 'lucide-react';
+import { Plus, SquareTerminal, X, FileCode2, Cpu, Layers, Sparkles, Globe } from 'lucide-react';
 import { publishOnDrive } from './publishOnDrive';
 import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
+import { closeBrowser } from '../../lib/browserApi';
 import { closeShell } from '../../lib/terminalApi';
 import { TerminalView } from './TerminalView';
 import { useSplit } from './useSplit';
@@ -14,6 +15,7 @@ const EditorView = lazy(() => import('./EditorView'));
 const ClaudeChat = lazy(() => import('./ClaudeChat'));
 const ArtifactsPanel = lazy(() => import('./ArtifactsPanel'));
 const ArtifactView = lazy(() => import('./ArtifactView'));
+const BrowserView = lazy(() => import('./BrowserView'));
 
 function TabStrip({
   tabs,
@@ -54,6 +56,7 @@ function TabStrip({
             {t.kind === 'terminal' && <SquareTerminal size={12} />}
             {t.kind === 'artifacts' && <Layers size={12} />}
             {t.kind === 'artifact' && <Sparkles size={12} />}
+            {t.kind === 'browser' && <Globe size={12} />}
             {tabLabel(t, tabs)}
             {dirty?.(t) && (
               <span aria-label="Unsaved changes" style={{ color: 'var(--color-warning, #f59e0b)' }}>
@@ -142,6 +145,8 @@ export function Workbench() {
       }
       void useClaude.getState().close(tab.chat);
     }
+    // The tab owns its browser: closing the tab stops it on the server.
+    if (tab?.kind === 'browser' && tab.browser) void closeBrowser(tab.browser);
     state.closeTab(activeRepo, id);
   };
 
@@ -178,6 +183,17 @@ export function Workbench() {
                 onClick={() => activeRepo && state.openArtifactList(activeRepo)}
               >
                 <Layers size={14} />
+              </button>
+              <button
+                type="button"
+                className="metal-btn ml-1 mb-1"
+                style={{ padding: '0.15rem 0.4rem' }}
+                aria-label="Browser"
+                title="Open a browser tab"
+                disabled={!activeRepo}
+                onClick={() => activeRepo && state.addBrowserTab(activeRepo)}
+              >
+                <Globe size={14} />
               </button>
             </TabStrip>
             <div className="metal-well flex-1 min-h-0">
@@ -217,6 +233,10 @@ export function Workbench() {
               ) : activeRepo && activeTab?.kind === 'artifact' && activeTab.artifact ? (
                 <Suspense fallback={<Placeholder title={activeTab.title} text="Loading…" />}>
                   <ArtifactView key={activeTab.artifact} artifactId={activeTab.artifact} />
+                </Suspense>
+              ) : activeRepo && activeTab?.kind === 'browser' ? (
+                <Suspense fallback={<Placeholder title="Browser" text="Loading…" />}>
+                  <BrowserView key={activeTab.id} repo={activeRepo} tabId={activeTab.id} />
                 </Suspense>
               ) : activeRepo && activeTab?.kind === 'editor' && activeTab.path ? (
                 <Suspense fallback={<Placeholder title="Editor" text="Starting the editor…" />}>

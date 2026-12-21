@@ -31,10 +31,11 @@ export function BrowserSettingsCard() {
   return (
     <section className="metal-panel rounded-lg p-5 max-w-2xl flex flex-col gap-2.5">
       <h2 className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
-        <Globe size={16} style={{ color: 'var(--color-accent)' }} /> Browser for Claude Code windows
+        <Globe size={16} style={{ color: 'var(--color-accent)' }} /> Browser
       </h2>
       <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-        Lets a window open pages, read them and take screenshots, to test what it builds. It is a headless
+        Lets a Claude Code window open pages, read them and take screenshots, to test what it builds, and gives you
+        the Browser tab (the globe button next to the tabs) to see and use a page yourself. It is a headless
         Chromium with its own empty profile: none of your sign-ins or cookies.
       </p>
       <ul className="text-xs list-disc pl-5" style={{ color: 'var(--color-text-secondary)' }}>
@@ -43,7 +44,7 @@ export function BrowserSettingsCard() {
           instructions meant for the AI).
         </li>
         <li>Running free code in the page is allowed too. Sending your files to a page is refused.</li>
-        <li>Applies to windows opened after you change it.</li>
+        <li>Applies to windows opened after you change it. A Browser tab stops after 30 minutes without use.</li>
       </ul>
       <div className="flex items-center gap-3 pt-1">
         <button

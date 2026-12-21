@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   tabLabel,
+  addBrowserTab,
   addClaudeTab,
+  isBrowserId,
+  setBrowserId,
+  setBrowserTitle,
   addRepo,
   addTerminal,
   basename,
@@ -405,5 +409,74 @@ describe('artifact tabs', () => {
     const s = openArtifactList(openArtifact(two(), B.path, 'a-0123456789ab', 't'), B.path);
     const back = fromPersisted(toPersisted(s));
     expect(back.sessions[B.path].tabs.filter((t) => t.kind === 'artifact' || t.kind === 'artifacts')).toEqual([]);
+  });
+});
+
+describe('browser tabs', () => {
+  const B1 = 'b-0123456789ab';
+  const B2 = 'b-ba9876543210';
+  const withTab = () => addBrowserTab(addRepo(initialState(), A), A.path);
+  const tabOf = (s: ReturnType<typeof withTab>) => s.sessions[A.path].tabs[0];
+
+  it('adds a tab that is active, and several can be open', () => {
+    const s = addBrowserTab(withTab(), A.path);
+    expect(s.sessions[A.path].tabs.map((t) => t.kind)).toEqual(['browser', 'browser']);
+    expect(s.sessions[A.path].activeTab).toBe(s.sessions[A.path].tabs[1].id);
+    expect(new Set(s.sessions[A.path].tabs.map((t) => t.id)).size).toBe(2);
+  });
+
+  it('knows a server browser id when it sees one', () => {
+    expect(isBrowserId(B1)).toBe(true);
+    for (const bad of ['', 'b-xyz', 'b-0123456789abc', 'B-0123456789ab', 'x-0123456789ab', 42, null]) {
+      expect(isBrowserId(bad)).toBe(false);
+    }
+  });
+
+  it('remembers the browser of a tab, and only a valid id', () => {
+    const s = withTab();
+    const id = tabOf(s).id;
+    expect(tabOf(setBrowserId(s, A.path, id, B1)).browser).toBe(B1);
+    expect(setBrowserId(s, A.path, id, 'whatever')).toBe(s);
+    expect(setBrowserId(s, A.path, 999, B1)).toBe(s);
+    const s2 = setBrowserId(s, A.path, id, B1);
+    expect(setBrowserId(s2, A.path, id, B1)).toBe(s2); // nothing changes: same state
+    expect(tabOf(setBrowserId(s2, A.path, id, B2)).browser).toBe(B2); // the server lost it: a new one
+  });
+
+  it('names the tab after the page', () => {
+    const s = withTab();
+    const id = tabOf(s).id;
+    expect(tabOf(setBrowserTitle(s, A.path, id, '  Example  ')).title).toBe('Example');
+    expect(tabOf(setBrowserTitle(s, A.path, id, '')).title).toBe('Browser');
+    expect(tabOf(setBrowserTitle(s, A.path, id, 'x'.repeat(100))).title).toHaveLength(40);
+    const named = setBrowserTitle(s, A.path, id, 'Example');
+    expect(setBrowserTitle(named, A.path, id, 'Example')).toBe(named);
+  });
+
+  it('survives a reload only with its server browser', () => {
+    let s = withTab();
+    const id = tabOf(s).id;
+    expect(fromPersisted(JSON.parse(JSON.stringify(toPersisted(s)))).sessions[A.path].tabs).toEqual([]);
+    s = setBrowserTitle(setBrowserId(s, A.path, id, B1), A.path, id, 'Example');
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(back.sessions[A.path].tabs).toEqual([{ id, kind: 'browser', title: 'Example', browser: B1 }]);
+    expect(back.sessions[A.path].activeTab).toBe(id);
+    expect(back.nextId).toBeGreaterThan(id);
+  });
+
+  it('refuses stored browser tabs that are not trustworthy', () => {
+    const raw = (tabs: unknown[]) => ({
+      version: 1,
+      repos: [A],
+      activeRepo: A.path,
+      sessions: { [A.path]: { tabs, activeTab: null, terms: [], activeTerm: null } },
+    });
+    const good = { id: 1, kind: 'browser', title: 'T', browser: B1 };
+    expect(fromPersisted(raw([good])).sessions[A.path].tabs).toHaveLength(1);
+    expect(fromPersisted(raw([{ ...good, browser: 'nope' }])).sessions[A.path].tabs).toEqual([]);
+    expect(fromPersisted(raw([{ ...good, id: 0 }])).sessions[A.path].tabs).toEqual([]);
+    expect(fromPersisted(raw([{ ...good, title: 5 }])).sessions[A.path].tabs).toEqual([]);
+    // the same browser twice: kept once
+    expect(fromPersisted(raw([good, { ...good, id: 2 }])).sessions[A.path].tabs).toHaveLength(1);
   });
 });

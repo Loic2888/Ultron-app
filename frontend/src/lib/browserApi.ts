@@ -31,3 +31,138 @@ export const setBrowserEnabled = (enabled: boolean) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
   });
+
+// ---- the Browser tab: one Chromium per tab, owned by the server -----------------
+
+export interface BrowserInfo {
+  id: string;
+  started: number;
+  idle_seconds: number;
+  alive: boolean;
+}
+
+export interface PageState {
+  url: string;
+  title: string;
+  loading: boolean;
+  can_back: boolean;
+  can_forward: boolean;
+  width: number;
+  height: number;
+  /** Kind of the JavaScript dialog the server dismissed, or ''. */
+  dialog: string;
+}
+
+/** One line of the frame stream (`GET /v1/browser/{id}/frames`). */
+export type FrameLine =
+  | ({ type: 'state' } & PageState)
+  | { type: 'frame'; seq: number; width: number; height: number; data: string }
+  | { type: 'keepalive' }
+  | { type: 'replaced' }
+  | { type: 'closed' };
+
+/** Input events the page can take (mirrors `InputBody` on the server). */
+export type InputMessage =
+  | { kind: 'mouse'; action: 'move' | 'down' | 'up' | 'wheel'; x: number; y: number; button?: string; clicks?: number; dx?: number; dy?: number; modifiers?: number }
+  | { kind: 'key'; action: 'down' | 'up'; key: string; code?: string; modifiers?: number }
+  | { kind: 'text'; text: string };
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Parses one stream line; garbage and unknown kinds give null. */
+export function parseFrameLine(line: string): FrameLine | null {
+  let v: Record<string, unknown> | null;
+  try {
+    v = JSON.parse(line) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== 'object') return null;
+  switch (v.type) {
+    case 'frame':
+      return isNum(v.seq) && isNum(v.width) && isNum(v.height) && typeof v.data === 'string'
+        ? { type: 'frame', seq: v.seq, width: v.width, height: v.height, data: v.data }
+        : null;
+    case 'state':
+      return typeof v.url === 'string' && typeof v.title === 'string' && isNum(v.width) && isNum(v.height)
+        ? {
+            type: 'state',
+            url: v.url,
+            title: v.title,
+            loading: v.loading === true,
+            can_back: v.can_back === true,
+            can_forward: v.can_forward === true,
+            width: v.width,
+            height: v.height,
+            dialog: typeof v.dialog === 'string' ? v.dialog : '',
+          }
+        : null;
+    case 'keepalive':
+    case 'replaced':
+    case 'closed':
+      return { type: v.type };
+    default:
+      return null;
+  }
+}
+
+const post = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const openBrowser = () => call<BrowserInfo>('/v1/browser/open', { method: 'POST' });
+
+export const listBrowsers = async (): Promise<BrowserInfo[]> =>
+  (await call<{ browsers: BrowserInfo[] }>('/v1/browser/list')).browsers;
+
+export const closeBrowser = (id: string): Promise<unknown> =>
+  call('/v1/browser/close', post({ id })).catch(() => undefined);
+
+export const sendBrowserInput = (id: string, message: InputMessage) =>
+  call<{ ok: boolean }>(`/v1/browser/${id}/input`, post(message));
+
+export const navigateBrowser = (id: string, target: { url: string } | { action: 'back' | 'forward' | 'reload' | 'stop' }) =>
+  call<{ ok: boolean }>(`/v1/browser/${id}/navigate`, post(target));
+
+export const resizeBrowserView = (id: string, width: number, height: number) =>
+  call<{ ok: boolean }>(`/v1/browser/${id}/resize`, post({ width, height }));
+
+/**
+ * Follows the frame stream until it ends or `signal` aborts. Resolves when the
+ * server closes the stream; rejects on HTTP or network errors (`WorkspaceError`,
+ * 404 = the browser is gone). One viewer at a time: a newer one makes this
+ * stream end with a `replaced` line.
+ */
+export async function streamFrames(
+  id: string,
+  onLine: (line: FrameLine) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await authedFetch(`/v1/browser/${id}/frames`, { signal });
+  if (!res.ok || !res.body) {
+    let detail: string | undefined;
+    try {
+      detail = ((await res.json()) as { detail?: string }).detail;
+    } catch {
+      // not JSON
+    }
+    throw new WorkspaceError(res.status, describeStatus(res.status, detail));
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    rest += decoder.decode(value, { stream: true });
+    let nl = rest.indexOf('\n');
+    while (nl !== -1) {
+      const parsed = parseFrameLine(rest.slice(0, nl));
+      rest = rest.slice(nl + 1);
+      if (parsed) onLine(parsed);
+      nl = rest.indexOf('\n');
+    }
+  }
+}
