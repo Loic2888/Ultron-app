@@ -32,20 +32,37 @@ def settings_path() -> Path:
     return config_dir() / "browser.json"
 
 
-def is_enabled() -> bool:
+def _read_settings() -> dict[str, Any]:
     try:
         raw = json.loads(settings_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return isinstance(raw, dict) and raw.get("enabled") is True
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
-def set_enabled(enabled: bool) -> None:
+def _write_settings(values: dict[str, Any]) -> None:
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"enabled": bool(enabled)}), encoding="utf-8")
+    tmp.write_text(json.dumps(values), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def is_enabled() -> bool:
+    return _read_settings().get("enabled") is True
+
+
+def set_enabled(enabled: bool) -> None:
+    _write_settings({**_read_settings(), "enabled": bool(enabled)})
+
+
+def profile_persistent() -> bool:
+    """Do the Browser tabs keep their sign-ins? Off unless the owner turned it on."""
+    return _read_settings().get("persistent_profile") is True
+
+
+def set_profile_persistent(value: bool) -> None:
+    _write_settings({**_read_settings(), "persistent_profile": bool(value)})
 
 
 def find_chromium() -> Optional[str]:
@@ -65,16 +82,25 @@ def find_chromium() -> Optional[str]:
     return max(found)[1] if found else None
 
 
-def status() -> dict[str, Any]:
+def chromium_status() -> tuple[Optional[str], str]:
+    """The Chromium to use and, when there is none, why (for the screen)."""
     chromium = find_chromium()
-    npx = shutil.which("npx")
     problem = ""
-    if not npx:
+    if not shutil.which("npx"):
         problem = "Node.js (npx) was not found."
     elif not chromium:
         problem = f"No Chromium found. Install one with: {INSTALL_HINT}"
+    return chromium, problem
+
+
+def status() -> dict[str, Any]:
+    from openjarvis.server import browser_host  # local: it imports this module
+
+    chromium, problem = chromium_status()
     return {
         "enabled": is_enabled(),
+        "persistent_profile": profile_persistent(),
+        "profile": browser_host.profile_info(),
         "available": not problem,
         "problem": problem,
         "chromium": chromium,

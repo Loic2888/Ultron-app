@@ -1,8 +1,18 @@
 /** Settings of the headless browser of the Claude Code windows (server/browser_routes.py). */
 import { WorkspaceError, authedFetch, describeStatus } from './workspaceApi';
 
+/** What the kept profile (the sign-ins of the Browser tab) holds on disk. */
+export interface ProfileInfo {
+  exists: boolean;
+  files: number;
+  mb: number;
+}
+
 export interface BrowserStatus {
   enabled: boolean;
+  /** The Browser tab keeps its sign-ins between runs (off unless the owner turns it on). */
+  persistent_profile: boolean;
+  profile: ProfileInfo;
   available: boolean;
   problem: string;
   chromium: string | null;
@@ -25,11 +35,27 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const fetchBrowserStatus = () => call<BrowserStatus>('/v1/browser/settings');
 
-export const setBrowserEnabled = (enabled: boolean) =>
+const putSettings = (change: { enabled?: boolean; persistent_profile?: boolean }) =>
   call<BrowserStatus>('/v1/browser/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify(change),
+  });
+
+export const setBrowserEnabled = (enabled: boolean) => putSettings({ enabled });
+export const setProfilePersistent = (persistent_profile: boolean) => putSettings({ persistent_profile });
+
+/** Clearing the profile takes two steps: what will happen (and a one-shot token), then the move to the trash. */
+export const prepareClearProfile = () =>
+  call<{ token: string; expires_in: number; summary: ProfileInfo }>('/v1/browser/profile/prepare-clear', {
+    method: 'POST',
+  });
+
+export const clearProfile = (token: string) =>
+  call<{ moved_to: string; settings: BrowserStatus }>('/v1/browser/profile/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
   });
 
 // ---- the Browser tab: one Chromium per tab, owned by the server -----------------
@@ -43,6 +69,8 @@ export interface BrowserInfo {
   mode: 'guide' | 'act';
   /** The user took the browser back: every browser tool of the window is refused. */
   paused: boolean;
+  /** This browser keeps its sign-ins (a linked window sees the sites you are signed in to). */
+  persistent?: boolean;
 }
 
 export interface PageState {

@@ -97,6 +97,8 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
   });
   const [ctl, setCtl] = useState<Pick<BrowserInfo, 'mode' | 'paused'>>({ mode: 'guide', paused: false });
   const [pauseReason, setPauseReason] = useState('');
+  // This browser keeps its sign-ins: a linked window would see the signed-in sites.
+  const [keepsProfile, setKeepsProfile] = useState(false);
   // What the linked window points at, and the size to draw it at.
   const [guide, setGuide] = useState<GuideView | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
@@ -170,7 +172,10 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
       void listBrowsers()
         .then((all) => {
           const info = all.find((b) => b.id === id);
-          if (info && !ac.signal.aborted) setCtl({ mode: info.mode, paused: info.paused });
+          if (info && !ac.signal.aborted) {
+            setCtl({ mode: info.mode, paused: info.paused });
+            setKeepsProfile(info.persistent === true);
+          }
         })
         .catch(() => undefined);
       while (!ac.signal.aborted && !ended) {
@@ -405,6 +410,15 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
             onBlur={() => setDraft(null)}
           />
         </form>
+        {keepsProfile && (
+          <span
+            className="text-xs px-1.5 py-0.5 rounded"
+            style={{ border: '1px solid var(--color-warning, #f59e0b)', color: 'var(--color-warning, #f59e0b)' }}
+            title="This browser keeps its sign-ins. A linked Claude Code window can see the sites you are signed in to."
+          >
+            Signed-in profile
+          </span>
+        )}
         {chatKey && (
           <>
             <button

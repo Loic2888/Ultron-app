@@ -28,6 +28,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 from openjarvis.server import browser_mcp
 from openjarvis.server.terminal_routes import terminal_env
@@ -37,6 +38,10 @@ IDLE_SECONDS = 30 * 60
 START_TIMEOUT = 15.0
 WINDOW = "1280,800"
 PID_FILE = "pid"
+PERSISTENT_NAME = "browser-profile"
+TRASH_DIR = ".jarvis-trash"
+SINGLETONS = ("SingletonLock", "SingletonCookie", "SingletonSocket")
+INFO_FILES_CAP = 50_000
 CONTROL_FILE = "jarvis-control.json"  # read by hooks/browser_gate.py
 MODES = ("guide", "act")
 
@@ -47,6 +52,29 @@ class BrowserError(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
+
+
+def persistent_dir() -> Path:
+    """The one profile that keeps sign-ins (only when the owner turned it on)."""
+    return browser_mcp.config_dir() / PERSISTENT_NAME
+
+
+def profile_info() -> dict[str, Any]:
+    """What the kept profile holds, for Settings (the walk is capped)."""
+    root = persistent_dir()
+    if not root.is_dir():
+        return {"exists": False, "files": 0, "mb": 0.0}
+    files = size = 0
+    for _dir, _subdirs, names in os.walk(root):
+        for name in names:
+            files += 1
+            try:
+                size += os.lstat(os.path.join(_dir, name)).st_size
+            except OSError:
+                pass
+        if files >= INFO_FILES_CAP:
+            break
+    return {"exists": True, "files": files, "mb": round(size / 1_000_000, 1)}
 
 
 def run_dir() -> Path:
@@ -75,12 +103,53 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
             continue
 
 
+def _close_gently(browser: "Browser") -> None:
+    """Ask Chromium to quit by itself so it saves the kept profile (cookies...).
+
+    A signal can stop it before it saved the sign-ins. Best effort: on any problem
+    the caller still stops the process the hard way.
+    """
+    try:
+        from websockets.sync.client import connect
+
+        with urllib.request.urlopen(browser.endpoint + "/json/version", timeout=2) as r:
+            url = json.load(r)["webSocketDebuggerUrl"]
+        if urlparse(url).hostname not in ("127.0.0.1", "::1", "localhost"):
+            return
+        with connect(url, open_timeout=2, close_timeout=1, max_size=1_000_000) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+    except Exception:
+        return
+    try:
+        browser.proc.wait(8)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _cmdline(pid: int) -> str:
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return ""
     return raw.replace(b"\0", b" ").decode("utf-8", "replace")
+
+
+def _release_persistent(profile: Path) -> None:
+    """After a crash: stop the Chromium still holding the kept profile, free it."""
+    try:
+        pid = int((profile / PID_FILE).read_text().strip())
+    except (OSError, ValueError):
+        pid = 0
+    if pid > 1 and f"--user-data-dir={profile}" in _cmdline(pid):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for name in (PID_FILE, "DevToolsActivePort", *SINGLETONS):
+        try:
+            (profile / name).unlink()
+        except OSError:
+            pass
 
 
 def clean_stale_profiles() -> int:
@@ -94,6 +163,9 @@ def clean_stale_profiles() -> int:
         return 0
     removed = 0
     for entry in root.iterdir():
+        if entry.is_file() and entry.name.endswith(".control.json"):
+            entry.unlink(missing_ok=True)  # its browser died with the old server
+            continue
         if not entry.is_dir() or entry.is_symlink() or not entry.name.startswith("p-"):
             continue
         try:
@@ -113,8 +185,15 @@ def clean_stale_profiles() -> int:
 class Browser:
     """One running Chromium."""
 
-    def __init__(self, proc: subprocess.Popen[bytes], profile: Path, port: int) -> None:
+    def __init__(
+        self,
+        proc: subprocess.Popen[bytes],
+        profile: Path,
+        port: int,
+        persistent: bool = False,
+    ) -> None:
         self.id = "b-" + uuid.uuid4().hex[:12]
+        self.persistent = persistent
         self.proc = proc
         self.profile = profile
         self.port = port
@@ -135,7 +214,13 @@ class Browser:
         self.secret_grace_until = 0.0  # the secret watch rests until then
         self.linked: set[str] = set()  # ids of the windows sharing this page
         self.on_control: Optional[Callable[[], None]] = None  # the page redraws
-        self.control_file = profile / CONTROL_FILE
+        # A kept profile outlives the browser: its control file lives apart, so that
+        # stopping the browser still removes it (no file = the window is paused).
+        self.control_file = (
+            _private_dir(run_dir()) / f"{self.id}.control.json"
+            if persistent
+            else profile / CONTROL_FILE
+        )
         self._write_control()
 
     @property
@@ -213,6 +298,7 @@ class Browser:
             "mode": self.mode,
             "paused": self.paused,
             "pause_reason": self.pause_reason,
+            "persistent": self.persistent,
         }
 
     def stop(self) -> None:
@@ -222,8 +308,22 @@ class Browser:
             except Exception:  # a failing closer must not keep Chromium alive
                 pass
         self.closers.clear()
-        _kill_group(self.proc)
-        shutil.rmtree(self.profile, ignore_errors=True)
+        if self.persistent and self.alive:
+            _close_gently(self)
+        _kill_group(self.proc)  # whatever is left (helpers, or a refusal to quit)
+        if not self.persistent:
+            shutil.rmtree(self.profile, ignore_errors=True)
+            return
+        # The sign-ins stay; what only belongs to this run goes.
+        try:
+            self.control_file.unlink()
+        except OSError:
+            pass
+        for name in (PID_FILE, "DevToolsActivePort", *SINGLETONS):
+            try:
+                (self.profile / name).unlink()
+            except OSError:
+                pass
 
 
 def _probe(port: int) -> bool:
@@ -260,6 +360,9 @@ class BrowserManager:
         self._lock = threading.RLock()
         self._browsers: dict[str, Browser] = {}
         self._swept = False
+        # Kept-profile browsers that are shutting down: they still hold the folder, so
+        # no new one may start on it and it may not be cleared until they are gone.
+        self._closing: set[str] = set()
 
     # -- starting -------------------------------------------------------------
 
@@ -268,10 +371,10 @@ class BrowserManager:
             raise BrowserError(
                 "The browser is off. Turn it on in Settings first.", status=409
             )
-        status = browser_mcp.status()
-        chromium = status["chromium"]
+        chromium, problem = browser_mcp.chromium_status()
         if not chromium:
-            raise BrowserError(status["problem"], status=409)
+            raise BrowserError(problem, status=409)
+        persistent = browser_mcp.profile_persistent()
         with self._lock:
             self._drop_dead()
             if not self._swept:
@@ -282,13 +385,32 @@ class BrowserManager:
                     f"At most {self.max_browsers} browsers at once. Close one first.",
                     status=409,
                 )
-            browser = self._start(chromium)
+            if persistent and (
+                self._closing or any(b.persistent for b in self._browsers.values())
+            ):
+                # One Chromium per profile folder: a second one could not start (and
+                # one that is still quitting must be left to save its sign-ins).
+                raise BrowserError(
+                    "One browser at a time while your sign-ins are kept. "
+                    "Close the other one first.",
+                    status=409,
+                )
+            browser = self._start(chromium, persistent)
             self._browsers[browser.id] = browser
             return browser
 
-    def _start(self, chromium: str) -> Browser:
-        profile = Path(tempfile.mkdtemp(prefix="p-", dir=_private_dir(run_dir())))
-        os.chmod(profile, 0o700)
+    def _start(self, chromium: str, persistent: bool = False) -> Browser:
+        if persistent:
+            profile = _private_dir(persistent_dir())
+            _release_persistent(profile)
+        else:
+            profile = Path(tempfile.mkdtemp(prefix="p-", dir=_private_dir(run_dir())))
+            os.chmod(profile, 0o700)
+
+        def drop() -> None:
+            if not persistent:  # a kept profile is never deleted by a failed start
+                shutil.rmtree(profile, ignore_errors=True)
+
         try:
             proc = subprocess.Popen(
                 _args(chromium, profile),
@@ -299,16 +421,37 @@ class BrowserManager:
                 start_new_session=True,
             )
         except OSError as exc:
-            shutil.rmtree(profile, ignore_errors=True)
+            drop()
             raise BrowserError(f"Chromium could not start: {exc}", status=500) from exc
         (profile / PID_FILE).write_text(str(proc.pid))
         try:
             port = self._wait_for_port(proc, profile)
         except BrowserError:
             _kill_group(proc)
-            shutil.rmtree(profile, ignore_errors=True)
+            drop()
             raise
-        return Browser(proc, profile, port)
+        return Browser(proc, profile, port, persistent)
+
+    def clear_profile(self) -> str:
+        """Move the kept profile to ``~/.jarvis-trash`` (recoverable, never deleted)."""
+        with self._lock:
+            self._drop_dead()
+            if self._closing or any(b.persistent for b in self._browsers.values()):
+                raise BrowserError(
+                    "Close the browser that uses the profile first.", status=409
+                )
+            source = persistent_dir()
+            if not source.is_dir():
+                raise BrowserError("There is no profile to clear.", status=404)
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            target = Path.home() / TRASH_DIR / f"{stamp}-browser-profile"
+            n = 1
+            while target.exists():
+                n += 1
+                target = target.with_name(f"{stamp}-{n}-browser-profile")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            return str(target)
 
     @staticmethod
     def _wait_for_port(proc: subprocess.Popen[bytes], profile: Path) -> int:
@@ -353,15 +496,33 @@ class BrowserManager:
 
     # -- ending ---------------------------------------------------------------
 
+    def _stop_all(self, victims: list[Browser]) -> None:
+        """Stop browsers that are already out of ``_browsers`` (call without the lock).
+
+        The ones that keep a profile stay in ``_closing`` until they are really gone:
+        stopping can take seconds (a gentle quit writes the sign-ins first).
+        """
+        for browser in victims:
+            try:
+                browser.stop()
+            finally:
+                with self._lock:
+                    self._closing.discard(browser.id)
+
+    def _take(self, bids: list[str]) -> list[Browser]:
+        """Take browsers out of the list (with the lock held) and mark kept ones."""
+        victims = [self._browsers.pop(b) for b in bids if b in self._browsers]
+        self._closing.update(b.id for b in victims if b.persistent)
+        return victims
+
     def close(self, bid: str) -> bool:
         with self._lock:
-            browser = self._browsers.pop(bid, None)
-        if browser is None:
-            return False
-        browser.stop()
-        return True
+            victims = self._take([bid])
+        self._stop_all(victims)
+        return bool(victims)
 
     def _drop_dead(self) -> None:
+        # Already dead: stopping only removes what is left, with no waiting.
         for bid in [k for k, b in self._browsers.items() if not b.alive]:
             self._browsers.pop(bid).stop()
 
@@ -373,17 +534,14 @@ class BrowserManager:
             old = [
                 k for k, b in self._browsers.items() if now - b.last_used > idle_seconds
             ]
-            victims = [self._browsers.pop(k) for k in old]
-        for browser in victims:
-            browser.stop()
+            victims = self._take(old)
+        self._stop_all(victims)
         return old
 
     def close_all(self) -> None:
         with self._lock:
-            victims = list(self._browsers.values())
-            self._browsers.clear()
-        for browser in victims:
-            browser.stop()
+            victims = self._take(list(self._browsers))
+        self._stop_all(victims)
 
 
 def manager(app: Optional[Any] = None) -> BrowserManager:
