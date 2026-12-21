@@ -140,6 +140,65 @@ def test_one_browser_at_a_time_while_the_sign_ins_are_kept(fake):
 
 
 @posix_only
+@pytest.mark.parametrize("how", ["close", "reap", "close_all"])
+def test_a_kept_browser_that_is_still_quitting_still_holds_the_profile(
+    fake, monkeypatch, how
+):
+    """While it saves the sign-ins nothing may start on, or clear, the folder."""
+    import threading
+    import time
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(browser):
+        started.set()
+        release.wait(10)
+
+    monkeypatch.setattr(browser_host, "_close_gently", slow)
+    browser_mcp.set_profile_persistent(True)
+    b = fake.open()
+    stop = {
+        "close": lambda: fake.close(b.id),
+        "reap": lambda: fake.reap(idle_seconds=-1),
+        "close_all": fake.close_all,
+    }[how]
+    closer = threading.Thread(target=stop)
+    closer.start()
+    try:
+        assert started.wait(5)
+        with pytest.raises(browser_host.BrowserError) as again:
+            fake.open()
+        assert again.value.status == 409
+        with pytest.raises(browser_host.BrowserError) as wipe:
+            fake.clear_profile()
+        assert wipe.value.status == 409 and "Close the browser" in str(wipe.value)
+        assert browser_host.persistent_dir().is_dir()  # nothing moved, nothing killed
+        assert b.alive  # the first one was not shot by a second start
+    finally:
+        release.set()
+        closer.join(10)
+    assert not b.alive
+    time.sleep(0.1)
+    assert fake._closing == set()
+    assert fake.open().persistent  # and now the next one may start
+
+
+@posix_only
+def test_a_throwaway_browser_that_is_quitting_blocks_nothing(fake, monkeypatch):
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        browser_host, "_close_gently", lambda b: (started.set(), release.wait(5))
+    )
+    b = fake.open()  # throwaway: no gentle quit, no lock on a shared folder
+    fake.close(b.id)
+    assert not started.is_set() and fake._closing == set()
+    assert fake.open().alive
+    release.set()
+
+
+@posix_only
 def test_a_browser_left_by_a_crash_is_released_before_the_next_start(fake):
     prof = browser_host.persistent_dir()
     prof.mkdir(parents=True)
@@ -264,7 +323,10 @@ def test_clearing_needs_a_prepared_one_shot_token(home):
         "/v1/browser/profile/clear", headers=h, json={"token": prepared["token"]}
     )
     assert res.status_code == 200 and not prof.exists()
-    assert os.path.isfile(os.path.join(res.json()["moved_to"], "Cookies"))
+    moved = os.path.expanduser(res.json()["moved_to"])
+    assert res.json()["moved_to"].startswith("~/.jarvis-trash/")
+    assert str(home) not in res.json()["moved_to"]  # no path of the home folder
+    assert os.path.isfile(os.path.join(moved, "Cookies"))
     # the token was for one clearing
     prof.mkdir(parents=True)
     again = c.post(

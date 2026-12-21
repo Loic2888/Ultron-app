@@ -99,6 +99,22 @@ def test_the_routes_are_found_by_themselves():
         assert needed in paths
 
 
+def test_no_browser_route_is_missing_from_the_check():
+    """A route written in some other router would not be mounted above: find it."""
+    import re
+    from pathlib import Path
+
+    import openjarvis.server as server_pkg
+
+    declared = set()
+    pattern = re.compile(r'@router\.(?:get|post|put|delete)\(\s*"(/v1/browser[^"]*)"')
+    for source in Path(server_pkg.__file__).parent.glob("*.py"):
+        declared.update(pattern.findall(source.read_text(encoding="utf-8")))
+    mounted = {p for _m, p in _browser_routes(_app())}
+    assert declared, "the scan found no route: the pattern is stale"
+    assert declared == mounted, declared ^ mounted
+
+
 def test_no_browser_route_answers_without_its_gate():
     app = _app()
     token = tr.get_terminal_token(app)

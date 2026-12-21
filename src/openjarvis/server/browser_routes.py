@@ -152,7 +152,9 @@ def create_browser_router() -> APIRouter:
         except browser_host.BrowserError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         journal.log("agents", "Profil du navigateur déplacé vers la corbeille")
-        return {"moved_to": moved, "settings": browser_mcp.status()}
+        # say where it went, without the path of the home folder
+        name = moved.rsplit("/", 1)[-1]
+        return {"moved_to": f"~/.jarvis-trash/{name}", "settings": browser_mcp.status()}
 
     @router.post("/v1/browser/open")
     async def open_browser(request: Request) -> dict[str, Any]:

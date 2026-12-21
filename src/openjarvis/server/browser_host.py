@@ -116,7 +116,7 @@ def _close_gently(browser: "Browser") -> None:
             url = json.load(r)["webSocketDebuggerUrl"]
         if urlparse(url).hostname not in ("127.0.0.1", "::1", "localhost"):
             return
-        with connect(url, open_timeout=2, max_size=1_000_000) as ws:
+        with connect(url, open_timeout=2, close_timeout=1, max_size=1_000_000) as ws:
             ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
     except Exception:
         return
@@ -360,6 +360,9 @@ class BrowserManager:
         self._lock = threading.RLock()
         self._browsers: dict[str, Browser] = {}
         self._swept = False
+        # Kept-profile browsers that are shutting down: they still hold the folder, so
+        # no new one may start on it and it may not be cleared until they are gone.
+        self._closing: set[str] = set()
 
     # -- starting -------------------------------------------------------------
 
@@ -382,8 +385,11 @@ class BrowserManager:
                     f"At most {self.max_browsers} browsers at once. Close one first.",
                     status=409,
                 )
-            if persistent and any(b.persistent for b in self._browsers.values()):
-                # One Chromium per profile folder: a second one could not start.
+            if persistent and (
+                self._closing or any(b.persistent for b in self._browsers.values())
+            ):
+                # One Chromium per profile folder: a second one could not start (and
+                # one that is still quitting must be left to save its sign-ins).
                 raise BrowserError(
                     "One browser at a time while your sign-ins are kept. "
                     "Close the other one first.",
@@ -430,7 +436,7 @@ class BrowserManager:
         """Move the kept profile to ``~/.jarvis-trash`` (recoverable, never deleted)."""
         with self._lock:
             self._drop_dead()
-            if any(b.persistent for b in self._browsers.values()):
+            if self._closing or any(b.persistent for b in self._browsers.values()):
                 raise BrowserError(
                     "Close the browser that uses the profile first.", status=409
                 )
@@ -490,15 +496,33 @@ class BrowserManager:
 
     # -- ending ---------------------------------------------------------------
 
+    def _stop_all(self, victims: list[Browser]) -> None:
+        """Stop browsers that are already out of ``_browsers`` (call without the lock).
+
+        The ones that keep a profile stay in ``_closing`` until they are really gone:
+        stopping can take seconds (a gentle quit writes the sign-ins first).
+        """
+        for browser in victims:
+            try:
+                browser.stop()
+            finally:
+                with self._lock:
+                    self._closing.discard(browser.id)
+
+    def _take(self, bids: list[str]) -> list[Browser]:
+        """Take browsers out of the list (with the lock held) and mark kept ones."""
+        victims = [self._browsers.pop(b) for b in bids if b in self._browsers]
+        self._closing.update(b.id for b in victims if b.persistent)
+        return victims
+
     def close(self, bid: str) -> bool:
         with self._lock:
-            browser = self._browsers.pop(bid, None)
-        if browser is None:
-            return False
-        browser.stop()
-        return True
+            victims = self._take([bid])
+        self._stop_all(victims)
+        return bool(victims)
 
     def _drop_dead(self) -> None:
+        # Already dead: stopping only removes what is left, with no waiting.
         for bid in [k for k, b in self._browsers.items() if not b.alive]:
             self._browsers.pop(bid).stop()
 
@@ -510,17 +534,14 @@ class BrowserManager:
             old = [
                 k for k, b in self._browsers.items() if now - b.last_used > idle_seconds
             ]
-            victims = [self._browsers.pop(k) for k in old]
-        for browser in victims:
-            browser.stop()
+            victims = self._take(old)
+        self._stop_all(victims)
         return old
 
     def close_all(self) -> None:
         with self._lock:
-            victims = list(self._browsers.values())
-            self._browsers.clear()
-        for browser in victims:
-            browser.stop()
+            victims = self._take(list(self._browsers))
+        self._stop_all(victims)
 
 
 def manager(app: Optional[Any] = None) -> BrowserManager:
