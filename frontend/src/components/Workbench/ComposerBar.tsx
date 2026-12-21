@@ -1,3 +1,4 @@
+import { DictationButton } from './DictationButton';
 import { Bot, ChevronDown, Clock, Paperclip, Plus, Settings2, Shield, Slash } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
@@ -229,6 +230,7 @@ export default function ComposerBar({
   locked,
   canSend,
   onInsert,
+  onDictate,
   onAttach,
   onQuick,
   onStop,
@@ -245,6 +247,8 @@ export default function ComposerBar({
   locked: boolean;
   canSend: boolean;
   onInsert: (text: string) => void;
+  /** The words the microphone button heard (put in the message box, not sent). */
+  onDictate: (text: string) => void;
   /** Opens the file picker (pictures, text and code files). */
   onAttach?: () => void;
   onQuick: (command: string) => void;
@@ -300,6 +304,7 @@ export default function ComposerBar({
           <Paperclip size={14} />
         </button>
       )}
+      <DictationButton onText={onDictate} disabled={!ready} />
       <Menu label={<Plus size={14} />} title="Quick actions" disabled={!ready}>
         {(close) =>
           QUICK_ACTIONS.map((a) => (

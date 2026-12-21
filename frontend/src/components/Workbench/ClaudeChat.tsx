@@ -9,6 +9,8 @@ import { useArtifactDrive } from '../../lib/artifactLinks';
 import { artifactFromResult, isArtifactTool, latestDriveLink } from './artifactModel';
 import AskQuestionCard from './AskQuestionCard';
 import { chatMarkdownComponents } from './ChatLink';
+import { DictationButton } from './DictationButton';
+import { appendDictation } from './dictation';
 import { jarvisAsk, parseQuestions, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { useWorkspace } from './workspaceStore';
@@ -141,6 +143,12 @@ export default function ClaudeChat({
     if (!pasted.length) return;
     e.preventDefault();
     void attach(pasted);
+  };
+
+  // Words from the microphone: into the box, which gets the focus (nothing is sent).
+  const dictated = (text: string) => {
+    setDraft((d) => appendDictation(d, text));
+    input.current?.focus();
   };
 
   const insert = (text: string) => {
@@ -351,7 +359,8 @@ export default function ClaudeChat({
           }}
         />
         {jarvis ? (
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end gap-1.5">
+            <DictationButton onText={dictated} disabled={!ready} />
             {busy ? (
               <button type="button" className="metal-btn" onClick={() => void interrupt(chatKey)} title="Stop Claude" aria-label="Stop">
                 <Square size={14} /> Stop
@@ -375,6 +384,7 @@ export default function ClaudeChat({
             locked={model.approvals.length > 0}
             canSend={canSend}
             onInsert={insert}
+            onDictate={dictated}
             onAttach={() => picker.current?.click()}
             onQuick={(command) => void send(chatKey, command)}
             onStop={() => void interrupt(chatKey)}
