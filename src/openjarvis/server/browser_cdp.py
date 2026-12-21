@@ -198,7 +198,7 @@ class CdpPage:
             await self._start_view()
             await self._watch_secret_fields()
             self.browser.on_control = lambda: self.loop.call_soon_threadsafe(
-                lambda: self.loop.create_task(self._changed())
+                self._control_changed
             )
             self._poller = self.loop.create_task(self._poll_title())
             self._guide_task = self.loop.create_task(self._guide_loop())
@@ -366,6 +366,12 @@ class CdpPage:
         elif method == "Target.targetCreated":
             await self._on_target(params["targetInfo"])
 
+    def _control_changed(self) -> None:
+        """The browser changed hands (pause, give back, mode): redraw, and forget what
+        the user did meanwhile: the AI must not learn it afterwards."""
+        self.guide.forget_events()
+        self.loop.create_task(self._changed())
+
     async def evaluate(self, js: str, *args: Any) -> Any:
         """Run a function of ours in the page and return its (JSON) value."""
         call = f"({js})(" + ", ".join(json.dumps(a) for a in args) + ")"
@@ -398,6 +404,9 @@ class CdpPage:
         while not self.closed:
             await asyncio.sleep(GUIDE_POLL_SECONDS)
             if self.guide.steps:
+                if time.monotonic() - self.guide.started > browser_guide.GUIDE_TTL:
+                    await self.guide.clear("expired")
+                    continue
                 try:
                     await self.guide.refresh()
                 except BrowserError:

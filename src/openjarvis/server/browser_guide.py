@@ -36,6 +36,7 @@ MAX_NAME = 120
 MAX_SELECTOR = 300
 MAX_EVENTS = 20
 MAX_WAIT = 90.0
+GUIDE_TTL = 300.0  # a forgotten ring goes away after 5 minutes
 SHAPES = ("circle", "box", "arrow")
 CLICK_MARGIN = 6  # px around the target that still count as "on it"
 SECRET_GRACE_SECONDS = 60.0  # after a give-back, the secret watch rests this long
@@ -120,6 +121,11 @@ DESCRIBE_JS = r"""(x, y) => {
   if (!e) return '';
   const t = e.closest('a,button,input,select,textarea,summary,label,[role]') || e;
   const tag = t.tagName.toLowerCase();
+  // What was typed in a rich editor is in its text: never describe it.
+  if (e.isContentEditable || t.isContentEditable) return 'a text area';
+  if (t.getAttribute('role') === 'textbox' || t.getAttribute('role') === 'searchbox') {
+    return 'a text field';
+  }
   if (tag === 'input') {
     const ty = (t.type || 'text').toLowerCase();
     if (ty === 'password') return 'a password field';
@@ -151,8 +157,29 @@ SECRET_FOCUS_JS = r"""(() => {
   if (secret(document.activeElement)) { try { window[NAME]('secret'); } catch (err) {} }
 })()"""  # noqa: E501
 
-PAGE_TEXT_JS_FN = (
-    "() => (document.body ? document.body.innerText.slice(0, 200000) : '')"
+PAGE_TEXT_JS_FN = r"""() => {
+  const out = [];
+  const walk = (root) => {
+    if (root.innerText) out.push(root.innerText);
+    for (const f of root.querySelectorAll('input,textarea')) {
+      const ty = (f.type || '').toLowerCase();
+      if (ty !== 'password' && ty !== 'hidden' && f.value) out.push(f.value);
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        out.push(el.shadowRoot.textContent || '');
+        walk(el.shadowRoot);
+      }
+    }
+  };
+  if (document.body) walk(document.body);
+  return out.join('\n').slice(0, 200000);
+}"""  # noqa: E501
+
+# Credentials by their shape that the phone relay's list does not know.
+EXTRA_SECRETS = (
+    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),  # Stripe secret keys
+    re.compile(r"\bhf_[A-Za-z0-9]{30,}"),  # Hugging Face
 )
 
 
@@ -170,7 +197,9 @@ def has_secret(text: str) -> bool:
 
     if CredentialStripper().strip(text) != text:
         return True
-    return any(pattern.search(text) for pattern, _label in _MORE_SECRETS)
+    if any(pattern.search(text) for pattern, _label in _MORE_SECRETS):
+        return True
+    return any(pattern.search(text) for pattern in EXTRA_SECRETS)
 
 
 def _clean_text(value: Any, limit: int, what: str) -> str:
@@ -246,6 +275,7 @@ class Guide:
         self.index = 0
         self.rect: Optional[dict[str, float]] = None
         self.version = 0  # bumps at every change the screen must redraw
+        self.started = 0.0
         self.pending: list[dict[str, Any]] = []  # events not yet handed to the AI
         self.cond = asyncio.Condition()
 
@@ -288,6 +318,7 @@ class Guide:
             )
         self.steps = steps
         self.index = 0
+        self.started = time.monotonic()
         self.pending.clear()
         self.rect = None
         await self.refresh()
@@ -335,6 +366,8 @@ class Guide:
     # -- what the user does ---------------------------------------------------------
 
     async def record(self, event: dict[str, Any]) -> None:
+        if self.page.browser.paused and event.get("kind") not in ("secret", "paused"):
+            return  # the user has the browser: nothing about what they do is kept
         event = {**event, "at": time.time()}
         async with self.cond:
             self.pending.append(event)
@@ -348,6 +381,8 @@ class Guide:
         except BrowserError:
             described = ""
         element = described if isinstance(described, str) else ""
+        if element and has_secret(element):  # a key is the label of what was clicked
+            element = "something that shows a secret"
         on_target = False
         if self.active and self.rect is not None:
             r, m = self.rect, CLICK_MARGIN
@@ -380,6 +415,10 @@ class Guide:
         if had:
             await self.clear()
         await self.record({"kind": "navigated", "url": url})
+
+    def forget_events(self) -> None:
+        """Drop what the AI has not read yet (the browser just changed hands)."""
+        self.pending.clear()
 
     async def dismiss(self) -> None:
         """The user closed the bubble."""
@@ -418,6 +457,16 @@ def describe_events(
     events: list[dict[str, Any]], url: str = "", title: str = ""
 ) -> str:
     """The events as one short report for the AI (no typed values, no secrets)."""
+    report = _describe(events, url, title)
+    if has_secret(report):  # last net: never hand a credential to the AI
+        return (
+            "Something happened on the page, but the details may show a secret: "
+            "take a new browser_snapshot once the browser is yours."
+        )
+    return report
+
+
+def _describe(events: list[dict[str, Any]], url: str, title: str) -> str:
     if not events:
         return "Nothing happened yet: the user has not clicked."
     lines: list[str] = []
@@ -439,6 +488,8 @@ def describe_events(
             lines.append(f"The user skipped to step {e['step'] + 1} of {e['of']}.")
         elif kind == "done":
             lines.append("All the steps are done.")
+        elif kind == "expired":
+            lines.append("The highlight expired: nobody used it for a while.")
         elif kind == "target_gone":
             lines.append("The highlighted element disappeared from the page.")
         elif kind == "paused":

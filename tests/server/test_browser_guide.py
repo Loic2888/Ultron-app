@@ -56,6 +56,25 @@ DOC_PAGE = (
     '<!doctype html><meta charset="utf-8"><title>Docs</title>'
     "<p>Set your api key: &lt;your key&gt; and your token=changeme in the file.</p>"
 )
+INPUT_KEY_PAGE = (
+    '<!doctype html><meta charset="utf-8"><title>Save it</title>'
+    f'<input readonly value="{KEY}">'
+)
+TEXTAREA_KEY_PAGE = (
+    '<!doctype html><meta charset="utf-8"><title>Save it</title>'
+    f"<textarea readonly>{KEY}</textarea>"
+)
+SHADOW_KEY_PAGE = (
+    '<!doctype html><meta charset="utf-8"><title>Save it</title><div id="h"></div>'
+    f"<script>document.getElementById('h').attachShadow({{mode:'open'}}).innerHTML="
+    f"'<code>{KEY}</code>'</script>"
+)
+EDITABLE_PAGE = (
+    '<!doctype html><meta charset="utf-8"><title>Notes</title>'
+    '<div id="e" contenteditable role="textbox" '
+    'style="position:absolute;left:100px;top:100px;width:300px;height:60px">'
+    "my private note typed</div>"
+)
 TWO = '<!doctype html><meta charset="utf-8"><title>Deux</title><h1>Deux</h1>'
 
 
@@ -77,6 +96,10 @@ def site(tmp_path):
         "secret.html": SECRET_PAGE,
         "key.html": KEY_PAGE,
         "docs.html": DOC_PAGE,
+        "inputkey.html": INPUT_KEY_PAGE,
+        "textareakey.html": TEXTAREA_KEY_PAGE,
+        "shadowkey.html": SHADOW_KEY_PAGE,
+        "editable.html": EDITABLE_PAGE,
         "two.html": TWO,
     }.items():
         (root / name).write_text(html, encoding="utf-8")
@@ -239,6 +262,8 @@ def test_the_report_for_the_ai_is_short_and_has_no_values():
 @pytest.mark.parametrize(
     "text",
     [
+        "sk_" + "live_" + "Ab1Cd2Ef3Gh4Ij5Kl6",  # Stripe
+        "hf_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0",  # Hugging Face
         "sk-ant-api03-" + "Ab1" * 12,
         "key AKIA" + "ABCDEFGH12345678",
         "ghp_" + "a1B2" * 9,
@@ -807,3 +832,133 @@ def test_a_window_without_a_browser_gets_a_clear_answer(world, site, tmp_path):
     c.post("/v1/browser/close", headers=user, json={"id": bid})
     res = c.post("/v1/browser-guide/clear", headers=helper)
     assert res.status_code == 409 and "No browser is linked" in res.json()["detail"]
+
+
+# -- what the user did must never carry a secret to the AI ---------------------
+
+
+async def _click_the_key(page, base, browser, monkeypatch):
+    monkeypatch.setattr(browser_cdp, "SECRET_POLL_SECONDS", 0.1)
+    browser.linked.add("window-1")
+    await page.navigate(f"{base}/key.html")
+    await until(lambda: _paused(browser))
+    rect = json.loads(
+        await js(
+            page,
+            "JSON.stringify(document.querySelector('code').getBoundingClientRect())",
+        )
+    )
+    await click(page, rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+
+
+@real_chromium
+@drive
+async def test_a_click_on_the_key_during_the_pause_never_reaches_the_ai(
+    page, base, browser, monkeypatch
+):
+    await _click_the_key(page, base, browser, monkeypatch)
+    browser.set_control(paused=False)  # the user gives it back
+    events = await page.guide.wait(0)
+    report = browser_guide.describe_events(events, page.url, page.title)
+    assert KEY not in repr(events) and KEY not in report
+    assert "Zq8" not in report
+
+
+@real_chromium
+@drive
+async def test_a_click_on_a_key_without_a_pause_is_described_without_it(
+    page, base, browser
+):
+    await load(
+        page, base, "key.html"
+    )  # no linked window: no pause, the click is recorded
+    rect = json.loads(
+        await js(
+            page,
+            "JSON.stringify(document.querySelector('code').getBoundingClientRect())",
+        )
+    )
+    await click(page, rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+    events = await page.guide.wait(0)
+    assert events and KEY not in repr(events)
+    assert events[0]["element"] == "something that shows a secret"
+
+
+@real_chromium
+@drive
+async def test_what_the_user_did_before_a_pause_is_forgotten_by_it(page, base, browser):
+    await load(page, base)
+    await click(page, 900, 700)
+    assert browser_guide.describe_events(list(page.guide.pending)).startswith(
+        "The user clicked"
+    )
+    browser.set_control(paused=True)
+    await asyncio.sleep(0.2)
+    assert page.guide.pending == []
+    await click(page, 900, 700)  # while the user has it: not kept either
+    browser.set_control(paused=False)
+    await asyncio.sleep(0.2)
+    assert await page.guide.wait(0) == []
+
+
+def test_the_last_net_stops_a_key_in_any_report():
+    report = browser_guide.describe_events(
+        [{"kind": "clicked_elsewhere", "element": f'div "{KEY}"'}], "http://x.test", "t"
+    )
+    assert KEY not in report and "may show a secret" in report
+
+
+@pytest.mark.parametrize(
+    "name", ["inputkey.html", "textareakey.html", "shadowkey.html"]
+)
+@real_chromium
+def test_a_key_in_a_field_a_text_area_or_a_shadow_root_closes_the_browser(
+    site, name, monkeypatch
+):
+    async def body(page, base, browser):
+        monkeypatch.setattr(browser_cdp, "SECRET_POLL_SECONDS", 0.1)
+        browser.linked.add("window-1")
+        await page.navigate(f"{base}/{name}")
+        await until(lambda: _paused(browser))
+        assert browser.pause_reason == "secret"
+
+    async def run():
+        browser_mcp.set_enabled(True)
+        mgr = browser_host.BrowserManager()
+        browser = mgr.open()
+        try:
+            await body(await browser_cdp.page_for(browser), site, browser)
+        finally:
+            mgr.close_all()
+
+    asyncio.run(run())
+
+
+@real_chromium
+@drive
+async def test_what_is_typed_in_a_rich_editor_is_never_described(page, base, browser):
+    await load(page, base, "editable.html")
+    await click(page, 200, 120)
+    events = await page.guide.wait(0)
+    assert events[0]["element"] == "a text area"
+    assert "private" not in repr(events)
+
+
+@real_chromium
+@drive
+async def test_a_forgotten_highlight_goes_away_by_itself(
+    page, base, browser, monkeypatch
+):
+    monkeypatch.setattr(browser_guide, "GUIDE_TTL", 0.2)
+    await load(page, base)
+    await page.guide.start(
+        browser_guide.parse_steps({"name": "Create key", "text": "x"})
+    )
+    await until(lambda: _gone(page), 5)
+    kinds = [e["kind"] for e in await page.guide.wait(0)]
+    assert kinds == ["expired"]
+    assert "expired" in browser_guide.describe_events([{"kind": "expired"}])
+
+
+async def _gone(page):
+    return page.guide.view() is None
