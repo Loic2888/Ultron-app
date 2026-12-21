@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { parseFrameLine } from '../../lib/browserApi';
 import {
+  CHAT_WIDTH,
   buttonName,
+  clampChatWidth,
   displayAddress,
   fitView,
   keyMessage,
@@ -150,5 +152,20 @@ describe('parseFrameLine', () => {
     for (const bad of ['', 'not json', 'null', '[]', '{}', '{"type":"nope"}', '{"type":"frame","seq":"x"}', '{"type":"frame","seq":1,"width":1,"height":1}', '{"type":"state","url":1}']) {
       expect(parseFrameLine(bad)).toBeNull();
     }
+  });
+});
+
+describe('clampChatWidth', () => {
+  it('keeps the chat usable and leaves room for the page', () => {
+    expect(clampChatWidth(380, 1280)).toBe(380);
+    expect(clampChatWidth(10, 1280)).toBe(CHAT_WIDTH.min);
+    expect(clampChatWidth(5000, 1280)).toBe(896); // 70% of the tab
+    expect(clampChatWidth(900, 800)).toBe(480); // never takes the whole tab: 320 px stay for the page
+  });
+
+  it('survives a tab that is too small or a bad number', () => {
+    expect(clampChatWidth(500, 400)).toBe(CHAT_WIDTH.min);
+    expect(clampChatWidth(Number.NaN, 1280)).toBe(CHAT_WIDTH.default);
+    expect(clampChatWidth(300.4, 1280)).toBe(300);
   });
 });

@@ -270,6 +270,16 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
           ],
         };
       }
+      case 'browser_gone':
+        return { ...m, items: [...m.items, notice('error', 'The browser this chat shared is gone, so it works without it now.')] };
+      case 'browser_limit':
+        return {
+          ...m,
+          items: [
+            ...m.items,
+            notice('error', `Stopped on the shared page: ${str(event.detail) || 'a limit was reached'}. Send a message to go on.`),
+          ],
+        };
       case 'closed':
         return { ...m, busy: false, bgTasks: 0, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
       default:

@@ -94,3 +94,11 @@ export const displayAddress = (url: string): string => (url === 'about:blank' ? 
 
 /** Mouse-move events are dropped when this many requests are already waiting. */
 export const MAX_PENDING_MOVES = 4;
+
+/** The chat beside the page: its width (px) stays between a usable minimum and most of the tab. */
+export const CHAT_WIDTH = { min: 280, default: 380 };
+export function clampChatWidth(width: number, total: number): number {
+  const max = Math.max(CHAT_WIDTH.min, Math.min(total * 0.7, total - 320));
+  const w = Number.isFinite(width) ? width : CHAT_WIDTH.default;
+  return Math.round(Math.max(CHAT_WIDTH.min, Math.min(max, w)));
+}

@@ -145,6 +145,12 @@ export function Workbench() {
       }
       void useClaude.getState().close(tab.chat);
     }
+    if (tab?.kind === 'browser' && tab.chat) {
+      // The chat shared with the page ends with the tab.
+      const chat = useClaude.getState().chats[tab.chat];
+      if (chat?.model.busy && !window.confirm(`Claude is still working on this page. Close it and stop Claude?`)) return;
+      void useClaude.getState().close(tab.chat);
+    }
     // The tab owns its browser: closing the tab stops it on the server.
     if (tab?.kind === 'browser' && tab.browser) void closeBrowser(tab.browser);
     state.closeTab(activeRepo, id);

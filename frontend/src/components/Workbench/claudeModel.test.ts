@@ -210,6 +210,24 @@ describe('turn state', () => {
     expect(last.kind === 'notice' && last.text).toContain('gandalf: open the PR');
   });
 
+  it('says when the shared browser is gone', () => {
+    const gone = run([ev({ type: 'jarvis', kind: 'browser_gone' })]).items;
+    const last = gone[gone.length - 1];
+    expect(last).toMatchObject({ kind: 'notice', level: 'error' });
+    expect(last?.kind === 'notice' && last.text).toContain('browser');
+  });
+
+  it('says why a task was stopped on the shared page', () => {
+    const stopped = run([ev({ type: 'jarvis', kind: 'browser_limit', detail: 'more than 80 browser steps' })]).items;
+    const last = stopped[stopped.length - 1];
+    expect(last).toMatchObject({ kind: 'notice', level: 'error' });
+    expect(last?.kind === 'notice' && last.text).toContain('more than 80 browser steps');
+    // without a detail it still says something
+    const plain = run([ev({ type: 'jarvis', kind: 'browser_limit' })]).items;
+    const bare = plain[plain.length - 1];
+    expect(bare?.kind === 'notice' && bare.text).toContain('a limit was reached');
+  });
+
   it('remembers the conversation id and model', () => {
     const m = run([ev({ type: 'system', subtype: 'init', session_id: 'abc', model: 'claude-x' })]);
     expect(m.claudeSessionId).toBe('abc');

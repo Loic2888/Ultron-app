@@ -45,6 +45,8 @@ export interface SessionSummary {
   rules?: CustomRules;
   created_at?: number;
   claude_session_id: string | null;
+  /** Id of the Browser tab whose page this window shares, if any. */
+  browser?: string | null;
   busy: boolean;
   closed: boolean;
   alive: boolean;
@@ -86,6 +88,8 @@ export interface SessionOptions {
   model?: string | null;
   effort?: Effort | null;
   rules?: CustomRules;
+  /** A Browser tab to share the page with. */
+  browser?: string | null;
 }
 
 export const createSession = (
@@ -103,7 +107,12 @@ export const createSession = (
     model: options.model ?? undefined,
     effort: options.effort ?? undefined,
     rules: options.rules,
+    browser: options.browser ?? undefined,
   });
+
+/** Shares the page of a Browser tab with a window (null = stop sharing). */
+export const linkBrowser = (id: string, browser: string | null) =>
+  post<SessionSummary>(`/v1/claude/sessions/${id}/browser`, { browser });
 
 export const getSession = (id: string) => call<SessionSummary>(`/v1/claude/sessions/${id}`);
 

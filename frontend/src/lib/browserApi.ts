@@ -39,6 +39,10 @@ export interface BrowserInfo {
   started: number;
   idle_seconds: number;
   alive: boolean;
+  /** What a linked Claude Code window may do: look only (guide) or click and type (act). */
+  mode: 'guide' | 'act';
+  /** The user took the browser back: every browser tool of the window is refused. */
+  paused: boolean;
 }
 
 export interface PageState {
@@ -119,6 +123,9 @@ export const listBrowsers = async (): Promise<BrowserInfo[]> =>
 
 export const closeBrowser = (id: string): Promise<unknown> =>
   call('/v1/browser/close', post({ id })).catch(() => undefined);
+
+export const controlBrowser = (id: string, change: { mode?: 'guide' | 'act'; paused?: boolean }) =>
+  call<BrowserInfo>(`/v1/browser/${id}/control`, post(change));
 
 export const sendBrowserInput = (id: string, message: InputMessage) =>
   call<{ ok: boolean }>(`/v1/browser/${id}/input`, post(message));

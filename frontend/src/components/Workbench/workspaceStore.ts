@@ -11,6 +11,7 @@ import {
   closeTab,
   renameEditorsUnder,
   closeTerminal,
+  setBrowserChat,
   setBrowserId,
   setBrowserTitle,
   setTerminalShell,
@@ -67,6 +68,8 @@ interface WorkspaceStore extends WorkspaceState {
   addBrowserTab: (repo: string) => void;
   /** Remembers the server browser of a browser tab (kept across a page reload). */
   setBrowserId: (repo: string, id: number, browser: string) => void;
+  /** Remembers the chat linked to a browser tab. */
+  setBrowserChat: (repo: string, id: number, chat: string) => void;
   /** Names a browser tab after its page. */
   setBrowserTitle: (repo: string, id: number, title: string) => void;
   selectTab: (repo: string, id: number) => void;
@@ -127,6 +130,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     addClaudeTab: (repo) => apply((m) => addClaudeTab(m, repo)),
     addBrowserTab: (repo) => apply((m) => addBrowserTab(m, repo)),
     setBrowserId: (repo, id, browser) => apply((m) => setBrowserId(m, repo, id, browser)),
+    setBrowserChat: (repo, id, chat) => apply((m) => setBrowserChat(m, repo, id, chat)),
     setBrowserTitle: (repo, id, title) => apply((m) => setBrowserTitle(m, repo, id, title)),
     selectTab: (repo, id) => apply((m) => selectTab(m, repo, id)),
     closeTab: (repo, id) => apply((m) => closeTab(m, repo, id)),
