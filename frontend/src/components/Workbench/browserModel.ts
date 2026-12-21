@@ -151,3 +151,44 @@ export function windowStatus(ctl: { mode: 'guide' | 'act'; paused: boolean }, re
   if (ctl.paused) return reason === 'secret' ? 'Paused: a secret may be on screen' : 'Paused: you have the browser';
   return ctl.mode === 'act' ? 'Claude may act' : 'Guide mode: Claude shows, you click';
 }
+
+/** What a link in a Claude message should do. */
+export type LinkKind = { kind: 'web'; url: string } | { kind: 'mail'; url: string } | { kind: 'inert' };
+
+/**
+ * Only real web addresses open in a Browser tab (http and https, with a host).
+ * `mailto:` keeps its usual behaviour. Everything else (javascript:, data:, file:,
+ * relative links, #anchors) does nothing: a link in a message must never be able to
+ * navigate the app itself or run code.
+ */
+export function classifyLink(href: string | undefined): LinkKind {
+  const raw = (href ?? '').trim();
+  if (!raw || raw.length > 4096) return { kind: 'inert' };
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { kind: 'inert' };
+  }
+  if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) {
+    return { kind: 'web', url: url.href };
+  }
+  if (url.protocol === 'mailto:') return { kind: 'mail', url: url.href };
+  return { kind: 'inert' };
+}
+
+interface ClickLike {
+  button: number;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  defaultPrevented?: boolean;
+}
+
+/**
+ * A plain left click opens the link in the app's Browser tab. A click with Ctrl, Cmd,
+ * Shift or Alt (or the middle button) is left alone: the system browser opens it.
+ */
+export const opensInApp = (e: ClickLike): boolean =>
+  e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;

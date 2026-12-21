@@ -4,7 +4,9 @@ import {
   tabLabel,
   addBrowserTab,
   addClaudeTab,
+  clearBrowserUrl,
   isBrowserId,
+  openBrowserUrl,
   setBrowserChat,
   setBrowserId,
   setBrowserTitle,
@@ -511,5 +513,64 @@ describe('browser tabs', () => {
     expect(fromPersisted(raw([{ ...good, title: 5 }])).sessions[A.path].tabs).toEqual([]);
     // the same browser twice: kept once
     expect(fromPersisted(raw([good, { ...good, id: 2 }])).sessions[A.path].tabs).toHaveLength(1);
+  });
+});
+
+describe('opening an address in the Browser tab', () => {
+  const URL1 = 'https://example.com/docs';
+  const base = () => addRepo(initialState(), A);
+  const tabsOf = (s: ReturnType<typeof base>) => s.sessions[A.path].tabs;
+
+  it('makes a Browser tab when there is none, and brings it to the front', () => {
+    const s = openBrowserUrl(base(), A.path, URL1);
+    expect(tabsOf(s)).toHaveLength(1);
+    expect(tabsOf(s)[0]).toMatchObject({ kind: 'browser', openUrl: URL1 });
+    expect(s.sessions[A.path].activeTab).toBe(tabsOf(s)[0].id);
+  });
+
+  it('reuses the LAST Browser tab instead of making more', () => {
+    let s = addBrowserTab(addBrowserTab(base(), A.path), A.path);
+    s = openFile(s, A.path, '/home/u/a/x.ts');
+    const [first, second] = tabsOf(s).filter((t) => t.kind === 'browser');
+    s = selectTab(s, A.path, first.id); // the user looks at another tab
+    s = openBrowserUrl(s, A.path, URL1);
+    expect(tabsOf(s).filter((t) => t.kind === 'browser')).toHaveLength(2);
+    expect(tabsOf(s).find((t) => t.id === second.id)?.openUrl).toBe(URL1);
+    expect(tabsOf(s).find((t) => t.id === first.id)?.openUrl).toBeUndefined();
+    expect(s.sessions[A.path].activeTab).toBe(second.id);
+  });
+
+  it('a second address replaces the first one that was not taken yet', () => {
+    let s = openBrowserUrl(base(), A.path, URL1);
+    s = openBrowserUrl(s, A.path, 'https://example.org/');
+    expect(tabsOf(s)).toHaveLength(1);
+    expect(tabsOf(s)[0].openUrl).toBe('https://example.org/');
+  });
+
+  it('only takes web addresses, for a repo that exists', () => {
+    const s = base();
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', '/relative', 'example.com', 'https://a b', 'https://' + 'a'.repeat(5000)]) {
+      expect(openBrowserUrl(s, A.path, bad)).toBe(s);
+    }
+    expect(openBrowserUrl(s, '/home/u/none', URL1)).toBe(s);
+  });
+
+  it('forgets the address once the tab took it, and nothing else changes', () => {
+    let s = openBrowserUrl(base(), A.path, URL1);
+    const id = tabsOf(s)[0].id;
+    s = setBrowserId(s, A.path, id, 'b-0123456789ab');
+    s = clearBrowserUrl(s, A.path, id);
+    expect(tabsOf(s)[0]).toEqual({ id, kind: 'browser', title: 'Browser', browser: 'b-0123456789ab' });
+    expect(clearBrowserUrl(s, A.path, id)).toBe(s); // nothing to forget: the same state
+    expect(clearBrowserUrl(s, A.path, 999)).toBe(s);
+  });
+
+  it('never saves an address that is waiting', () => {
+    let s = openBrowserUrl(base(), A.path, URL1);
+    const id = tabsOf(s)[0].id;
+    s = setBrowserId(s, A.path, id, 'b-0123456789ab');
+    const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
+    expect(JSON.stringify(back)).not.toContain('example.com');
+    expect(back.sessions[A.path].tabs[0].openUrl).toBeUndefined();
   });
 });
