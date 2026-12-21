@@ -91,6 +91,8 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
   const chatKey = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.chat);
   const browserId = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.browser);
   const [chatOpen, setChatOpen] = useState(!!chatKey);
+  // An address a link asked this tab to open (consumed once the browser is ready).
+  const openUrl = useWorkspace((st) => st.sessions[repo]?.tabs.find((t) => t.id === tabId)?.openUrl);
   const [chatWidth, setChatWidth] = useState(() => {
     const saved = Number(localStorage.getItem('openjarvis.browser.chatWidth'));
     return saved > 0 ? saved : CHAT_WIDTH.default;
@@ -336,6 +338,17 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
     setAttempt((n) => n + 1);
   };
 
+  // A link of a Claude message sent us somewhere: go there as soon as the browser runs.
+  useEffect(() => {
+    const id = idRef.current;
+    if (!openUrl || phase !== 'running' || !id) return;
+    store().clearBrowserUrl(repo, tabId);
+    navigateBrowser(id, { url: openUrl }).catch((err) =>
+      setNote(err instanceof Error ? err.message : 'Could not open that address.'),
+    );
+    surfaceRef.current?.focus();
+  }, [openUrl, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The chat shares the page of this tab (again when the tab gets another browser).
   useEffect(() => {
     if (chatKey && browserId) void useClaude.getState().setBrowserLink(chatKey, browserId);
@@ -545,9 +558,23 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
               {phase === 'error' && (message || 'The browser is not available.')}
             </p>
             {phase === 'blocked' && (
-              <button type="button" className="metal-btn text-xs" onClick={() => navigate('/settings')}>
-                Open Settings
-              </button>
+              <div className="flex gap-2">
+                <button type="button" className="metal-btn text-xs" onClick={() => navigate('/settings')}>
+                  Open Settings
+                </button>
+                {openUrl && (
+                  <button
+                    type="button"
+                    className="metal-btn text-xs"
+                    onClick={() => {
+                      window.open(openUrl, '_blank', 'noopener,noreferrer');
+                      store().clearBrowserUrl(repo, tabId);
+                    }}
+                  >
+                    Open the link in your own browser
+                  </button>
+                )}
+              </div>
             )}
             {phase === 'closed' && (
               <button type="button" className="metal-btn text-xs" onClick={() => retry(true)}>

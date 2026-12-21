@@ -8,6 +8,7 @@ import { MAX_ATTACHMENTS, classify, textOrNull } from '../../lib/attachments';
 import { useArtifactDrive } from '../../lib/artifactLinks';
 import { artifactFromResult, isArtifactTool, latestDriveLink } from './artifactModel';
 import AskQuestionCard from './AskQuestionCard';
+import { chatMarkdownComponents } from './ChatLink';
 import { jarvisAsk, parseQuestions, shortToolName, toolSummary, type Block, type Item } from './claudeModel';
 import { useClaude } from './claudeStore';
 import { useWorkspace } from './workspaceStore';
@@ -439,7 +440,9 @@ function BlockView({ block }: { block: Block }) {
     if (!block.text) return null;
     return (
       <div className="chat-md text-sm leading-relaxed" style={{ color: 'var(--color-text)' }}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{block.text}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={chatMarkdownComponents}>
+          {block.text}
+        </ReactMarkdown>
       </div>
     );
   }

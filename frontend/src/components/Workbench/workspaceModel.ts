@@ -20,6 +20,8 @@ export interface Tab {
   artifact?: string;
   /** Id of the browser on the server (browser tabs only): lets a reloaded page find it again. */
   browser?: string;
+  /** Browser tabs: an address the tab must open as soon as its browser is ready (never saved). */
+  openUrl?: string;
 }
 
 /** A shell id as the server makes it (uuid4 hex): anything else is not trusted. */
@@ -173,6 +175,41 @@ export function setBrowserId(s: WorkspaceState, repo: string, id: number, browse
   const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
   if (!tab || tab.browser === browser) return s; // nothing to change: the same state, no re-render
   return withSession(s, repo, (x) => ({ ...x, tabs: x.tabs.map((t) => (t.id === id ? { ...t, browser } : t)) }));
+}
+
+/**
+ * Opens an address in the repo's Browser tab: the last one that exists (it is brought
+ * to the front and told to go there), or a new one. Only web addresses.
+ */
+export function openBrowserUrl(s: WorkspaceState, repo: string, url: string): WorkspaceState {
+  const session = s.sessions[repo];
+  if (!session || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) return s;
+  const last = [...session.tabs].reverse().find((t) => t.kind === 'browser');
+  if (last) {
+    return withSession(s, repo, (x) => ({
+      ...x,
+      tabs: x.tabs.map((t) => (t.id === last.id ? { ...t, openUrl: url } : t)),
+      activeTab: last.id,
+    }));
+  }
+  const tab: Tab = { id: s.nextId, kind: 'browser', title: 'Browser', openUrl: url };
+  const next = withSession(s, repo, (x) => ({ ...x, tabs: [...x.tabs, tab], activeTab: tab.id }));
+  return { ...next, nextId: s.nextId + 1 };
+}
+
+/** The tab took the address: forget it. */
+export function clearBrowserUrl(s: WorkspaceState, repo: string, id: number): WorkspaceState {
+  const tab = s.sessions[repo]?.tabs.find((t) => t.id === id && t.kind === 'browser');
+  if (!tab || tab.openUrl === undefined) return s;
+  return withSession(s, repo, (x) => ({
+    ...x,
+    tabs: x.tabs.map((t) => {
+      if (t.id !== id) return t;
+      const { openUrl: _gone, ...rest } = t;
+      void _gone;
+      return rest;
+    }),
+  }));
 }
 
 /** The Claude Code chat linked to a browser tab (created when the user opens the chat panel). */

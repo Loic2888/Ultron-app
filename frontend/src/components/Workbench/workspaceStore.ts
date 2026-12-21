@@ -4,6 +4,8 @@ import { logAction, repoName } from '../../lib/journalApi';
 import { WorkspaceError, readFile, writeFile } from '../../lib/workspaceApi';
 import {
   addBrowserTab,
+  clearBrowserUrl,
+  openBrowserUrl,
   addClaudeTab,
   addRepo,
   addTerminal,
@@ -66,6 +68,10 @@ interface WorkspaceStore extends WorkspaceState {
   openArtifact: (repo: string, artifactId: string, title: string) => void;
   addClaudeTab: (repo: string) => void;
   addBrowserTab: (repo: string) => void;
+  /** Opens a web address in the repo's last Browser tab (or a new one). */
+  openBrowserUrl: (repo: string, url: string) => void;
+  /** A Browser tab took the address it was asked to open. */
+  clearBrowserUrl: (repo: string, id: number) => void;
   /** Remembers the server browser of a browser tab (kept across a page reload). */
   setBrowserId: (repo: string, id: number, browser: string) => void;
   /** Remembers the chat linked to a browser tab. */
@@ -129,6 +135,8 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     openArtifact: (repo, artifactId, title) => apply((m) => openArtifact(m, repo, artifactId, title)),
     addClaudeTab: (repo) => apply((m) => addClaudeTab(m, repo)),
     addBrowserTab: (repo) => apply((m) => addBrowserTab(m, repo)),
+    openBrowserUrl: (repo, url) => apply((m) => openBrowserUrl(m, repo, url)),
+    clearBrowserUrl: (repo, id) => apply((m) => clearBrowserUrl(m, repo, id)),
     setBrowserId: (repo, id, browser) => apply((m) => setBrowserId(m, repo, id, browser)),
     setBrowserChat: (repo, id, chat) => apply((m) => setBrowserChat(m, repo, id, chat)),
     setBrowserTitle: (repo, id, title) => apply((m) => setBrowserTitle(m, repo, id, title)),

@@ -5,10 +5,12 @@ import {
   CHAT_WIDTH,
   buttonName,
   clampChatWidth,
+  classifyLink,
   displayAddress,
   fitView,
   keyMessage,
   modifiersOf,
+  opensInApp,
   overlayGeometry,
   pointOnPage,
   sameView,
@@ -262,5 +264,53 @@ describe('parseFrameLine: guide and control', () => {
     });
     expect(parseFrameLine(`{${base}}`)).toMatchObject({ mode: 'guide', paused: false, pause_reason: '' });
     expect(parseFrameLine(`{${base},"mode":"root","pause_reason":"x"}`)).toMatchObject({ mode: 'guide', pause_reason: '' });
+  });
+});
+
+describe('classifyLink', () => {
+  it('opens web addresses in the app (and normalises them)', () => {
+    expect(classifyLink('https://example.com/a?b=1#c')).toEqual({ kind: 'web', url: 'https://example.com/a?b=1#c' });
+    expect(classifyLink('  http://localhost:3000  ')).toEqual({ kind: 'web', url: 'http://localhost:3000/' });
+    expect(classifyLink('HTTPS://Example.COM')).toEqual({ kind: 'web', url: 'https://example.com/' });
+  });
+
+  it('leaves mail links to the system', () => {
+    expect(classifyLink('mailto:a@b.test')).toEqual({ kind: 'mail', url: 'mailto:a@b.test' });
+  });
+
+  it('never lets a link run code or navigate the app itself', () => {
+    for (const bad of [
+      'javascript:alert(1)',
+      'JaVaScRiPt:alert(1)',
+      ' javascript:alert(1)',
+      'data:text/html,<script>1</script>',
+      'file:///etc/passwd',
+      'vbscript:x',
+      'blob:https://a.b/uuid',
+      'ftp://a.b/x',
+      '/workspace',
+      '#section',
+      '../up',
+      'example.com',
+      'http://',
+      '',
+      '   ',
+      undefined,
+      `https://${'a'.repeat(5000)}.test`,
+    ]) {
+      expect(classifyLink(bad as string | undefined)).toEqual({ kind: 'inert' });
+    }
+  });
+});
+
+describe('opensInApp', () => {
+  const click = (over = {}) => ({ button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...over });
+  it('is a plain left click', () => {
+    expect(opensInApp(click())).toBe(true);
+  });
+  it('leaves modified and other clicks to the system browser', () => {
+    for (const over of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }, { defaultPrevented: true }]) {
+      expect(opensInApp(click(over))).toBe(false);
+    }
   });
 });
