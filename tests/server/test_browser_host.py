@@ -122,7 +122,15 @@ def test_public_view_never_shows_the_address_or_folder(mgr):
     view = mgr.list()[0]
     text = repr(view)
     assert str(b.port) not in text and str(b.profile) not in text
-    assert set(view) == {"id", "started", "idle_seconds", "alive", "mode", "paused"}
+    assert set(view) == {
+        "id",
+        "started",
+        "idle_seconds",
+        "alive",
+        "mode",
+        "paused",
+        "pause_reason",
+    }
 
 
 def test_limit_of_browsers(tmp_path):

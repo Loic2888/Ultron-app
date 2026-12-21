@@ -55,12 +55,29 @@ export interface PageState {
   height: number;
   /** Kind of the JavaScript dialog the server dismissed, or ''. */
   dialog: string;
+  /** What a linked Claude Code window may do, and whether the user took the browser back. */
+  mode: 'guide' | 'act';
+  paused: boolean;
+  /** 'secret' when the browser was closed to the window automatically, '' otherwise. */
+  pause_reason: string;
+}
+
+/** What the window points at: the step being shown (the page box is in page pixels). */
+export interface GuideView {
+  index: number;
+  total: number;
+  text: string;
+  shape: 'circle' | 'box' | 'arrow';
+  rect: { x: number; y: number; w: number; h: number };
+  /** The element is outside the visible part of the page. */
+  offscreen: boolean;
 }
 
 /** One line of the frame stream (`GET /v1/browser/{id}/frames`). */
 export type FrameLine =
   | ({ type: 'state' } & PageState)
   | { type: 'frame'; seq: number; width: number; height: number; data: string }
+  | { type: 'guide'; guide: GuideView | null }
   | { type: 'keepalive' }
   | { type: 'replaced' }
   | { type: 'closed' };
@@ -99,8 +116,34 @@ export function parseFrameLine(line: string): FrameLine | null {
             width: v.width,
             height: v.height,
             dialog: typeof v.dialog === 'string' ? v.dialog : '',
+            mode: v.mode === 'act' ? 'act' : 'guide',
+            paused: v.paused === true,
+            pause_reason: v.pause_reason === 'secret' ? 'secret' : '',
           }
         : null;
+    case 'guide': {
+      if (v.guide === null) return { type: 'guide', guide: null };
+      const g = v.guide as Record<string, unknown> | undefined;
+      const r = g?.rect as Record<string, unknown> | undefined;
+      if (
+        !g || typeof g !== 'object' || !r ||
+        !isNum(g.index) || !isNum(g.total) || typeof g.text !== 'string' ||
+        !isNum(r.x) || !isNum(r.y) || !isNum(r.w) || !isNum(r.h)
+      ) {
+        return null;
+      }
+      return {
+        type: 'guide',
+        guide: {
+          index: g.index,
+          total: g.total,
+          text: g.text,
+          shape: g.shape === 'box' || g.shape === 'arrow' ? g.shape : 'circle',
+          rect: { x: r.x, y: r.y, w: r.w, h: r.h },
+          offscreen: g.offscreen === true,
+        },
+      };
+    }
     case 'keepalive':
     case 'replaced':
     case 'closed':
@@ -126,6 +169,10 @@ export const closeBrowser = (id: string): Promise<unknown> =>
 
 export const controlBrowser = (id: string, change: { mode?: 'guide' | 'act'; paused?: boolean }) =>
   call<BrowserInfo>(`/v1/browser/${id}/control`, post(change));
+
+/** The user closes the bubble / skips to the next step of the guide. */
+export const dismissGuide = (id: string) => call<{ ok: boolean }>(`/v1/browser/${id}/guide/clear`, post({}));
+export const skipGuide = (id: string) => call<{ ok: boolean }>(`/v1/browser/${id}/guide/next`, post({}));
 
 export const sendBrowserInput = (id: string, message: InputMessage) =>
   call<{ ok: boolean }>(`/v1/browser/${id}/input`, post(message));

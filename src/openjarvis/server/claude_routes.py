@@ -53,6 +53,7 @@ from openjarvis.server import (
     agent_chat,
     artifact_drive,
     artifacts_mcp,
+    browser_guide_mcp,
     browser_host,
     browser_mcp,
     custom_rules,
@@ -467,6 +468,8 @@ class Session:
         self.api_base = api_base
         # Jarvis only: the secret its MCP helper uses, and the owner's approvals.
         self.secret = secrets.token_urlsafe(32) if kind == "jarvis" else ""
+        # Code windows: the secret of their guide helper (see browser_guide_mcp).
+        self.guide_secret = secrets.token_urlsafe(32) if kind == "code" else ""
         self.config_dir: Optional[str] = None
         self.grants = jarvis_policy.Grants()
         # Code chats only: the repo's memory folder (see repo_memory).
@@ -582,6 +585,8 @@ class Session:
         found = self.browser_lookup(self.browser) if browser_mcp.is_enabled() else None
         if found is None:
             self.browser, self.browser_lost = None, True
+        else:
+            found.linked.add(self.id)  # the secret watch guards this page now
         return found
 
     def command(self, binary: str) -> list[str]:
@@ -645,6 +650,11 @@ class Session:
             )
             # Artifacts: pages and tables kept on this machine (see artifacts.py).
             servers.update(artifacts_mcp.mcp_servers(self.cwd, self.id))
+            if linked is not None:
+                # Point at things on the shared page (the user does the clicking).
+                servers.update(
+                    browser_guide_mcp.mcp_servers(self.api_base, self.guide_secret)
+                )
             cmd += ["--mcp-config", self._write_mcp_config({"mcpServers": servers})]
             if browser_mcp.SERVER_NAME in servers:
                 cmd += ["--add-dir", shots]
@@ -784,6 +794,8 @@ class Session:
                         return
                 if self.kind == "code" and req.get("tool_name") in {
                     artifacts_mcp.PREFIX + name for name in artifacts_mcp.TOOLS
+                } | {
+                    browser_guide_mcp.PREFIX + name for name in browser_guide_mcp.TOOLS
                 }:
                     # The artifact tools only write the private artifact store
                     # (size and count limits enforced in artifacts.py).
@@ -1144,7 +1156,15 @@ class Session:
         self.pending.clear()
         self.bg_tasks = []
 
+    def _unmark_browser(self) -> None:
+        """This window no longer shares the page (it leaves the secret watch's list)."""
+        if self.browser and self.browser_lookup:
+            found = self.browser_lookup(self.browser)
+            if found is not None:
+                found.linked.discard(self.id)
+
     async def close(self) -> None:
+        self._unmark_browser()
         self.closed = True
         if self.idle_task:
             self.idle_task.cancel()
@@ -1591,6 +1611,7 @@ def create_claude_router() -> APIRouter:
                 raise HTTPException(
                     status_code=409, detail="Wait until Claude has finished to link"
                 )
+            session._unmark_browser()
             session.browser = browser
             session.browser_lookup = browser_host.manager(request.app).lookup
             journal.log(

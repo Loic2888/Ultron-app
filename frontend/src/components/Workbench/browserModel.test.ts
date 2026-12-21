@@ -9,8 +9,10 @@ import {
   fitView,
   keyMessage,
   modifiersOf,
+  overlayGeometry,
   pointOnPage,
   sameView,
+  windowStatus,
 } from './browserModel';
 
 const PAGE = { width: 1280, height: 800 };
@@ -142,6 +144,9 @@ describe('parseFrameLine', () => {
       width: 1280,
       height: 800,
       dialog: 'alert',
+      mode: 'guide',
+      paused: false,
+      pause_reason: '',
     });
     for (const type of ['keepalive', 'replaced', 'closed']) {
       expect(parseFrameLine(`{"type":"${type}"}`)).toEqual({ type });
@@ -167,5 +172,95 @@ describe('clampChatWidth', () => {
     expect(clampChatWidth(500, 400)).toBe(CHAT_WIDTH.min);
     expect(clampChatWidth(Number.NaN, 1280)).toBe(CHAT_WIDTH.default);
     expect(clampChatWidth(300.4, 1280)).toBe(300);
+  });
+});
+
+describe('overlayGeometry', () => {
+  const frame = { width: 1280, height: 800 };
+  const rect = { x: 100, y: 200, w: 200, h: 60 };
+
+  it('puts the ring on the element, with some air, at the picture scale', () => {
+    const o = overlayGeometry(rect, frame, { width: 1280, height: 800 });
+    expect(o?.ring).toEqual({ left: 94, top: 194, width: 212, height: 72 });
+    const half = overlayGeometry(rect, frame, { width: 640, height: 400 });
+    expect(half?.ring).toEqual({ left: 44, top: 94, width: 112, height: 42 });
+  });
+
+  it('puts the bubble below the ring when there is room, above otherwise', () => {
+    const below = overlayGeometry(rect, frame, { width: 1280, height: 800 });
+    expect(below?.bubble.placement).toBe('below');
+    expect(below?.bubble.top).toBe(194 + 72 + 12);
+    const low = overlayGeometry({ x: 100, y: 700, w: 200, h: 60 }, frame, { width: 1280, height: 800 });
+    expect(low?.bubble.placement).toBe('above');
+    expect(low?.bubble.top).toBeLessThan(700);
+    expect(low?.bubble.top).toBeGreaterThanOrEqual(8);
+  });
+
+  it('keeps the bubble inside the area, left and right', () => {
+    const area = { width: 1280, height: 800 };
+    expect(overlayGeometry({ x: 0, y: 100, w: 20, h: 20 }, frame, area)?.bubble.left).toBe(8);
+    const right = overlayGeometry({ x: 1260, y: 100, w: 20, h: 20 }, frame, area);
+    expect(right!.bubble.left + 260).toBeLessThanOrEqual(1280 - 8);
+    const tiny = overlayGeometry(rect, frame, { width: 200, height: 150 });
+    expect(tiny?.bubble.left).toBe(8); // an area narrower than the bubble: the margin wins
+  });
+
+  it('gives an element without size a visible ring', () => {
+    const o = overlayGeometry({ x: 10, y: 10, w: 0, h: 0 }, frame, { width: 1280, height: 800 });
+    expect(o!.ring.width).toBeGreaterThanOrEqual(20);
+  });
+
+  it('gives null until there is something to scale by', () => {
+    expect(overlayGeometry(rect, { width: 0, height: 0 }, { width: 100, height: 100 })).toBeNull();
+    expect(overlayGeometry(rect, frame, { width: 0, height: 0 })).toBeNull();
+  });
+});
+
+describe('windowStatus', () => {
+  it('says what the linked window may do', () => {
+    expect(windowStatus({ mode: 'guide', paused: false }, '')).toContain('Guide mode');
+    expect(windowStatus({ mode: 'act', paused: false }, '')).toContain('may act');
+    expect(windowStatus({ mode: 'act', paused: true }, '')).toContain('you have the browser');
+    expect(windowStatus({ mode: 'guide', paused: true }, 'secret')).toContain('secret');
+  });
+});
+
+describe('parseFrameLine: guide and control', () => {
+  it('reads a guide line, with or without a step', () => {
+    expect(parseFrameLine('{"type":"guide","guide":null}')).toEqual({ type: 'guide', guide: null });
+    const line = parseFrameLine(
+      '{"type":"guide","guide":{"index":1,"total":3,"text":"Click here","shape":"box","rect":{"x":1,"y":2,"w":3,"h":4},"offscreen":true}}',
+    );
+    expect(line).toEqual({
+      type: 'guide',
+      guide: { index: 1, total: 3, text: 'Click here', shape: 'box', rect: { x: 1, y: 2, w: 3, h: 4 }, offscreen: true },
+    });
+  });
+
+  it('falls back to the circle for an unknown shape, and refuses malformed guides', () => {
+    const odd = parseFrameLine(
+      '{"type":"guide","guide":{"index":0,"total":1,"text":"t","shape":"star","rect":{"x":1,"y":2,"w":3,"h":4}}}',
+    );
+    expect(odd).toMatchObject({ guide: { shape: 'circle', offscreen: false } });
+    for (const bad of [
+      '{"type":"guide"}',
+      '{"type":"guide","guide":5}',
+      '{"type":"guide","guide":{"index":0,"total":1,"text":"t"}}',
+      '{"type":"guide","guide":{"index":"0","total":1,"text":"t","rect":{"x":1,"y":2,"w":3,"h":4}}}',
+      '{"type":"guide","guide":{"index":0,"total":1,"text":7,"rect":{"x":1,"y":2,"w":3,"h":4}}}',
+    ]) {
+      expect(parseFrameLine(bad)).toBeNull();
+    }
+  });
+
+  it('carries the mode and the pause in the state, with safe defaults', () => {
+    const base = '"type":"state","url":"u","title":"t","width":1,"height":1';
+    expect(parseFrameLine(`{${base},"mode":"act","paused":true,"pause_reason":"secret"}`)).toMatchObject({
+      mode: 'act',
+      paused: true,
+      pause_reason: 'secret',
+    });
+    expect(parseFrameLine(`{${base}}`)).toMatchObject({ mode: 'guide', paused: false, pause_reason: '' });
+    expect(parseFrameLine(`{${base},"mode":"root","pause_reason":"x"}`)).toMatchObject({ mode: 'guide', pause_reason: '' });
   });
 });

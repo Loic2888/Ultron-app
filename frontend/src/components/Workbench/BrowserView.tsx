@@ -6,15 +6,18 @@ import { interrupt as interruptChat } from '../../lib/claudeApi';
 import {
   type BrowserInfo,
   type FrameLine,
+  type GuideView,
   type InputMessage,
   type PageState,
   closeBrowser,
   controlBrowser,
+  dismissGuide,
   listBrowsers,
   navigateBrowser,
   openBrowser,
   resizeBrowserView,
   sendBrowserInput,
+  skipGuide,
   streamFrames,
 } from '../../lib/browserApi';
 import { WorkspaceError } from '../../lib/workspaceApi';
@@ -29,7 +32,9 @@ import {
   modifiersOf,
   pointOnPage,
   sameView,
+  windowStatus,
 } from './browserModel';
+import { GuideOverlay } from './GuideOverlay';
 import { useClaude } from './claudeStore';
 import { newChatKey } from './workspaceModel';
 import { useWorkspace } from './workspaceStore';
@@ -91,6 +96,10 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
     return saved > 0 ? saved : CHAT_WIDTH.default;
   });
   const [ctl, setCtl] = useState<Pick<BrowserInfo, 'mode' | 'paused'>>({ mode: 'guide', paused: false });
+  const [pauseReason, setPauseReason] = useState('');
+  // What the linked window points at, and the size to draw it at.
+  const [guide, setGuide] = useState<GuideView | null>(null);
+  const [area, setArea] = useState({ width: 0, height: 0 });
 
   const rootRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -124,9 +133,13 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
         const { type: _type, ...state } = line;
         void _type;
         setPage(state);
+        setCtl({ mode: state.mode, paused: state.paused });
+        setPauseReason(state.pause_reason);
         // a blank page, or a title that is only the address, names nothing: the tab stays "Browser"
         const named = state.title && state.title !== state.url && !state.title.startsWith(state.url) ? state.title : '';
         store().setBrowserTitle(repo, tabId, named);
+      } else if (line.type === 'guide') {
+        setGuide(line.guide);
       } else if (line.type === 'replaced') {
         ended = true;
         setPhase('replaced');
@@ -152,6 +165,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
       }
       if (ac.signal.aborted) return;
       idRef.current = id;
+      setGuide(null);
       askedView.current = { width: 0, height: 0 };
       void listBrowsers()
         .then((all) => {
@@ -199,11 +213,17 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
       askedView.current = want;
       void resizeBrowserView(id, want.width, want.height).catch(() => undefined);
     };
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setArea((a) => (a.width === r.width && a.height === r.height ? a : { width: r.width, height: r.height }));
+    };
     const observer = new ResizeObserver(() => {
+      measure(); // the ring follows the size at once ; the page takes its new size a moment later
       clearTimeout(timer);
       timer = setTimeout(apply, 250);
     });
     observer.observe(el);
+    measure();
     apply();
     return () => {
       clearTimeout(timer);
@@ -461,6 +481,12 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
         </div>
       )}
 
+      {ctl.paused && pauseReason === 'secret' && (
+        <div role="alert" className="text-xs px-3 py-1" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+          A password field or a key may be on screen: Claude cannot see the page until you press Give back.
+        </div>
+      )}
+
       <div
         ref={surfaceRef}
         role="application"
@@ -486,6 +512,15 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
           className="absolute inset-0 w-full h-full select-none"
           style={{ objectFit: 'fill', pointerEvents: 'none', visibility: phase === 'running' ? 'visible' : 'hidden' }}
         />
+        {guide && phase === 'running' && !ctl.paused && page && (
+          <GuideOverlay
+            guide={guide}
+            frame={{ width: page.width, height: page.height }}
+            area={area}
+            onDismiss={() => idRef.current && void dismissGuide(idRef.current).catch(() => undefined)}
+            onNext={() => idRef.current && void skipGuide(idRef.current).catch(() => undefined)}
+          />
+        )}
         {phase !== 'running' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center px-6" style={{ color: 'var(--color-text-secondary)' }}>
             <p className="text-sm">
@@ -554,8 +589,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
           style={{ width: chatWidth, maxWidth: '70%' }}
         >
           <div className="text-xs px-3 py-1.5 shrink-0" style={{ color: 'var(--color-text-tertiary)' }}>
-            Claude Code · sees this page
-            {ctl.paused ? ' (paused: you have the browser)' : ctl.mode === 'guide' ? ' (guide mode: it shows, you click)' : ' (it may act)'}
+            Claude Code · {windowStatus(ctl, pauseReason)}
           </div>
           <div className="flex-1 min-h-0">
             <Suspense fallback={<div className="p-3 text-xs">Starting Claude Code…</div>}>

@@ -233,7 +233,11 @@ def test_a_new_browser_starts_in_guide_mode_with_a_private_control_file(fake_bro
     b = fake_browser.open()
     assert (b.mode, b.paused) == ("guide", False)
     assert stat.S_IMODE(os.stat(b.control_file).st_mode) == 0o600
-    assert json.loads(b.control_file.read_text()) == {"mode": "guide", "paused": False}
+    assert json.loads(b.control_file.read_text()) == {
+        "mode": "guide",
+        "paused": False,
+        "reason": "",
+    }
     assert b.public()["mode"] == "guide" and b.public()["paused"] is False
 
 
@@ -585,3 +589,82 @@ def test_a_browser_closed_while_the_window_runs_is_noticed_at_the_next_message(
     starts = [json.loads(x) for x in fake_claude.read_text().splitlines()]
     assert len(starts) == 2
     assert "--cdp-endpoint" not in json.dumps(starts[1]["argv"])
+
+
+# -- the guide helper of a linked window ------------------------------------
+
+
+@posix_only
+def test_a_linked_window_gets_the_guide_helper_with_its_own_secret(
+    tmp_path, fake_browser
+):
+    from openjarvis.server import browser_guide_mcp
+
+    b = fake_browser.open()
+    s1, s2 = (
+        _session(tmp_path, fake_browser.lookup),
+        _session(tmp_path, fake_browser.lookup),
+    )
+    try:
+        s1.browser = b.id
+        cmd = s1.command("claude")
+        cfg = json.loads(open(cmd[cmd.index("--mcp-config") + 1]).read())
+        helper = cfg["mcpServers"]["guide"]
+        assert helper["env"]["GUIDE_SECRET"] == s1.guide_secret
+        assert helper["env"]["JARVIS_API"] == "http://127.0.0.1:1"
+        assert s1.guide_secret not in " ".join(cmd)  # never on a command line
+        assert s1.guide_secret and s1.guide_secret != s2.guide_secret
+        assert b.linked == {s1.id}  # the secret watch guards this page now
+        prompt = cmd[cmd.index("--append-system-prompt") + 1]
+        assert (
+            "mcp__guide__point_at" in prompt and "mcp__guide__wait_for_user" in prompt
+        )
+        # a window that is not linked has no guide tool at all
+        plain = s2.command("claude")
+        plain_cfg = json.loads(open(plain[plain.index("--mcp-config") + 1]).read())
+        assert "guide" not in plain_cfg["mcpServers"]
+        assert b.linked == {s1.id}
+        assert helper["args"] == ["-m", "openjarvis.server.browser_guide_mcp"]
+        assert browser_guide_mcp.PREFIX == "mcp__guide__"
+    finally:
+        s1.forget_config()
+        s2.forget_config()
+
+
+@posix_only
+def test_closing_or_unlinking_a_window_leaves_the_secret_watch(tmp_path, fake_browser):
+    b = fake_browser.open()
+    s = _session(tmp_path, fake_browser.lookup)
+    try:
+        s.browser = b.id
+        s.command("claude")
+        assert s.id in b.linked
+        s._unmark_browser()
+        assert b.linked == set()
+    finally:
+        s.forget_config()
+
+
+def test_only_the_three_guide_tools_skip_the_approval_card():
+    from openjarvis.server import browser_guide_mcp
+
+    allowed = {browser_guide_mcp.PREFIX + n for n in browser_guide_mcp.TOOLS}
+    assert allowed == {
+        "mcp__guide__point_at",
+        "mcp__guide__wait_for_user",
+        "mcp__guide__clear",
+    }
+
+
+def test_the_hook_says_why_when_a_secret_closed_the_browser(tmp_path):
+    path = control(tmp_path, raw='{"mode": "act", "paused": true, "reason": "secret"}')
+    reason = gate.decide(call("browser_snapshot"), path)["hookSpecificOutput"][
+        "permissionDecisionReason"
+    ]
+    assert "secret" in reason and "took the browser back" not in reason
+    # any other reason is the ordinary pause
+    other = control(tmp_path, raw='{"mode": "act", "paused": true, "reason": "x"}')
+    reason = gate.decide(call("browser_snapshot"), other)["hookSpecificOutput"][
+        "permissionDecisionReason"
+    ]
+    assert "took the browser back" in reason

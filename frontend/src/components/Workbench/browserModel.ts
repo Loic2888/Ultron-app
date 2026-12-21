@@ -102,3 +102,52 @@ export function clampChatWidth(width: number, total: number): number {
   const w = Number.isFinite(width) ? width : CHAT_WIDTH.default;
   return Math.round(Math.max(CHAT_WIDTH.min, Math.min(max, w)));
 }
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+export interface Overlay {
+  /** The ring, in pixels of the picture area (it already has some air around the element). */
+  ring: { left: number; top: number; width: number; height: number };
+  /** Where the bubble goes: its top-left corner, and on which side of the ring. */
+  bubble: { left: number; top: number; placement: 'below' | 'above' };
+}
+
+export const RING_AIR = 6;
+export const BUBBLE = { width: 260, height: 96, gap: 12, margin: 8 };
+
+/**
+ * Where to draw the ring and the bubble of the guide. `rect` is the element in page
+ * pixels, `frame` the size of the page, `area` the size the picture is shown at.
+ * Null while there is nothing to scale by. The bubble stays inside the area, below the
+ * element when there is room, above otherwise.
+ */
+export function overlayGeometry(
+  rect: { x: number; y: number; w: number; h: number },
+  frame: Size,
+  area: Size,
+): Overlay | null {
+  if (!(frame.width > 0 && frame.height > 0 && area.width > 0 && area.height > 0)) return null;
+  const sx = area.width / frame.width;
+  const sy = area.height / frame.height;
+  const left = Math.round(rect.x * sx) - RING_AIR;
+  const top = Math.round(rect.y * sy) - RING_AIR;
+  const width = Math.max(8, Math.round(rect.w * sx)) + 2 * RING_AIR;
+  const height = Math.max(8, Math.round(rect.h * sy)) + 2 * RING_AIR;
+  const below = top + height + BUBBLE.gap + BUBBLE.height <= area.height;
+  const bubbleTop = below ? top + height + BUBBLE.gap : Math.max(BUBBLE.margin, top - BUBBLE.gap - BUBBLE.height);
+  const maxLeft = Math.max(BUBBLE.margin, area.width - BUBBLE.width - BUBBLE.margin);
+  const bubbleLeft = Math.round(Math.max(BUBBLE.margin, Math.min(maxLeft, left)));
+  return {
+    ring: { left, top, width, height },
+    bubble: { left: bubbleLeft, top: Math.round(bubbleTop), placement: below ? 'below' : 'above' },
+  };
+}
+
+/** A line for the toolbar about what the linked window can do right now. */
+export function windowStatus(ctl: { mode: 'guide' | 'act'; paused: boolean }, reason: string): string {
+  if (ctl.paused) return reason === 'secret' ? 'Paused: a secret may be on screen' : 'Paused: you have the browser';
+  return ctl.mode === 'act' ? 'Claude may act' : 'Guide mode: Claude shows, you click';
+}
