@@ -5,6 +5,7 @@ import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
 import { closeBrowser } from '../../lib/browserApi';
 import { closeShell } from '../../lib/terminalApi';
+import { TabErrorBoundary } from './TabErrorBoundary';
 import { TerminalView } from './TerminalView';
 import { useSplit } from './useSplit';
 import { type Tab, openEditorPaths, tabLabel } from './workspaceModel';
@@ -203,6 +204,14 @@ export function Workbench() {
               </button>
             </TabStrip>
             <div className="metal-well flex-1 min-h-0">
+              <TabErrorBoundary
+                resetKey={`${activeRepo ?? ''}:${activeTab?.id ?? ''}`}
+                title={activeTab?.title ?? 'Workspace'}
+                // Same path as the tab's cross: it also stops the chat or the browser the tab owns.
+                onClose={() => {
+                  if (activeTab) closeEditorTab(activeTab.id);
+                }}
+              >
               {activeRepo && activeTab?.kind === 'artifacts' ? (
                 <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
                   <ArtifactsPanel
@@ -260,6 +269,7 @@ export function Workbench() {
               ) : (
                 <Placeholder title="Workspace" text="Open a repository from the top of the left column." />
               )}
+              </TabErrorBoundary>
             </div>
           </section>
 

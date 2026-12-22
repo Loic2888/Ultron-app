@@ -50,6 +50,13 @@ export class ErrorBoundary extends Component<Props, State> {
               <RotateCcw size={14} />
               Try again
             </button>
+            <button
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-2 px-4 py-2 ml-2 rounded-lg text-sm font-medium transition-colors cursor-pointer"
+              style={{ background: 'var(--color-bg-secondary, transparent)', color: 'var(--color-text)', border: '1px solid var(--color-border, #444)' }}
+            >
+              Reload the page
+            </button>
           </div>
         </div>
       );
