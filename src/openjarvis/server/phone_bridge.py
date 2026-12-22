@@ -100,7 +100,7 @@ MAX_CHOICES = 6  # repo buttons offered when a name is ambiguous
 USAGE_STALE_SECONDS = 600.0
 MAX_RELAY_CHARS = 2 * MAX_REPLY_CHARS
 # The model that answers on the phone (``OPENULTRON_PHONE_MODEL`` changes it).
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 # The recommended next step joined to each relayed answer (#52): `claude` may send
 # its own `prompt_suggestion` just after the turn; wait this long for it before
 # asking the phone's model for one.

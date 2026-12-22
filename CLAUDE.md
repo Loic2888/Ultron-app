@@ -253,7 +253,7 @@ Donner un shell à un navigateur est dangereux. Obligatoire :
    `OPENULTRON_PHONE_BOT_TOKEN` et `OPENULTRON_PHONE_OWNER_ID` (anciens noms
    `OPENJARVIS_PHONE_*` acceptés en repli ; les deux préfixes sont retirés des
    enfants, `TELEGRAM_BOT_TOKEN` aussi). Une session
-   Jarvis **seulement sur demande** (`/ultron <texte>`, modèle **Sonnet 5.5**, réglable par `OPENULTRON_PHONE_MODEL`) :
+   Jarvis **seulement sur demande** (`/ultron <texte>`, modèle **Sonnet 5.6**, réglable par `OPENULTRON_PHONE_MODEL`) :
    **par défaut le robot est un relais sans IA** — un message (texte ou vocal) part tout droit dans la fenêtre Claude Code du
    repo actif (`_dispatch` / `_to_window`), le repo se change par `/repo <nom> [consigne]` (la consigne part tout de suite dans sa fenêtre) ou « passe sur X » reconnu par motif
    quand X est exactement un nom de repo (`phone_repos.py`), l'état du repo actif est gardé dans
