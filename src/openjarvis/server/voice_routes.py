@@ -126,7 +126,7 @@ def create_voice_router() -> APIRouter:
         def work() -> Any:
             try:
                 return _backend(request.app).transcribe(
-                    audio, format=suffix, language=language()
+                    audio, format=suffix, language=language(), vad_filter=True
                 )
             finally:
                 lock.release()
