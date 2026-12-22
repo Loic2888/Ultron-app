@@ -35,10 +35,12 @@ class Fake:
 
     def __init__(self, result=None, error=None, gate=None):
         self.calls: list[tuple[bytes, str]] = []
+        self.languages: list = []
         self.result, self.error, self.gate = result or Result(), error, gate
 
     def transcribe(self, audio, *, format="wav", language=None):
         self.calls.append((audio, format))
+        self.languages.append(language)
         if self.gate is not None:
             self.gate.wait(10)
         if self.error is not None:
@@ -120,7 +122,7 @@ def test_the_gate_is_checked_before_the_sound_is_read(api):
 def test_status_says_what_is_available(api):
     app, c, h = api(Fake())
     res = c.get("/v1/voice/status", headers=h).json()
-    assert res["available"] is True and res["model"] == "base"
+    assert res["available"] is True and res["model"] == "small"
     assert res["max_bytes"] == vr.MAX_BYTES
 
 
@@ -184,6 +186,18 @@ def test_a_missing_dependency_is_said_plainly(api, monkeypatch):
 
 
 # -- the text --------------------------------------------------------------
+
+
+def test_the_language_is_french_unless_told_otherwise(api, monkeypatch):
+    monkeypatch.delenv("OPENULTRON_VOICE_LANGUAGE", raising=False)
+    fake = Fake()
+    app, c, h = api(fake)
+    post(c, h)
+    monkeypatch.setenv("OPENULTRON_VOICE_LANGUAGE", "en")
+    post(c, h)
+    monkeypatch.setenv("OPENULTRON_VOICE_LANGUAGE", "auto")
+    post(c, h)
+    assert fake.languages == ["fr", "en", None]
 
 
 def test_the_text_comes_back_trimmed_and_capped(api):
