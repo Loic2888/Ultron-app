@@ -562,7 +562,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
                 <button type="button" className="metal-btn text-xs" onClick={() => navigate('/settings')}>
                   Open Settings
                 </button>
-                {openUrl && (
+                {openUrl && /^https?:\/\//i.test(openUrl) && (
                   <button
                     type="button"
                     className="metal-btn text-xs"

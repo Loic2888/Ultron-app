@@ -7,6 +7,9 @@ import {
   clearBrowserUrl,
   isBrowserId,
   openBrowserUrl,
+  openFileInBrowser,
+  opensInBrowser,
+  fileUrl,
   setBrowserChat,
   setBrowserId,
   setBrowserTitle,
@@ -572,5 +575,55 @@ describe('opening an address in the Browser tab', () => {
     const back = fromPersisted(JSON.parse(JSON.stringify(toPersisted(s))));
     expect(JSON.stringify(back)).not.toContain('example.com');
     expect(back.sessions[A.path].tabs[0].openUrl).toBeUndefined();
+  });
+});
+
+describe('files the editor cannot show go to the Browser tab', () => {
+  const base = () => addRepo(initialState(), A);
+  const tabsOf = (s: ReturnType<typeof base>) => s.sessions[A.path].tabs;
+
+  it('knows which files a browser can show, whatever the case', () => {
+    for (const f of ['/h/a/doc.pdf', '/h/a/Photo.PNG', '/h/a/x.jpeg', '/h/a/clip.webm', '/h/a/v.WebP']) {
+      expect(opensInBrowser(f)).toBe(true);
+    }
+    for (const f of ['/h/a/main.ts', '/h/a/page.html', '/h/a/logo.svg', '/h/a/pdf', '/h/a/.pdf', '/h/a/a.pdf.txt', '/h/a/archive.zip']) {
+      expect(opensInBrowser(f)).toBe(false);
+    }
+  });
+
+  it('opening a PDF shows it in a Browser tab instead of the editor', () => {
+    const s = openFile(base(), A.path, '/home/u/a/my doc#1.pdf');
+    expect(tabsOf(s)).toHaveLength(1);
+    expect(tabsOf(s)[0]).toMatchObject({ kind: 'browser', openUrl: 'file:///home/u/a/my%20doc%231.pdf' });
+    expect(tabsOf(s).some((t) => t.kind === 'editor')).toBe(false);
+  });
+
+  it('reuses the last Browser tab, like a link does', () => {
+    let s = addBrowserTab(base(), A.path);
+    const id = tabsOf(s)[0].id;
+    s = openFile(s, A.path, '/home/u/a/pic.png');
+    expect(tabsOf(s)).toHaveLength(1);
+    expect(tabsOf(s)[0]).toMatchObject({ id, openUrl: 'file:///home/u/a/pic.png' });
+    expect(s.sessions[A.path].activeTab).toBe(id);
+  });
+
+  it('text and code still open in the editor', () => {
+    const s = openFile(base(), A.path, '/home/u/a/index.html');
+    expect(tabsOf(s)[0]).toMatchObject({ kind: 'editor', path: '/home/u/a/index.html' });
+  });
+
+  it('only builds file addresses from plain absolute paths', () => {
+    expect(fileUrl('/home/u/é à.pdf')).toBe('file:///home/u/%C3%A9%20%C3%A0.pdf');
+    for (const bad of ['relative/a.pdf', '', '/home/u/a\n.pdf', '/home/u/a\u0000.pdf', '/' + 'a'.repeat(3100)]) {
+      expect(fileUrl(bad)).toBeNull();
+    }
+    const s = base();
+    expect(openFileInBrowser(s, A.path, 'relative/a.pdf')).toBe(s);
+    expect(openFileInBrowser(s, '/home/u/none', '/home/u/a/a.pdf')).toBe(s);
+  });
+
+  it('a chat link still cannot open a file: address', () => {
+    const s = base();
+    expect(openBrowserUrl(s, A.path, 'file:///etc/passwd')).toBe(s);
   });
 });

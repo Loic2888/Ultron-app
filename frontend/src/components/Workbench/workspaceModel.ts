@@ -131,6 +131,8 @@ export function removeRepo(s: WorkspaceState, path: string): WorkspaceState {
 export function openFile(s: WorkspaceState, repo: string, filePath: string): WorkspaceState {
   const session = s.sessions[repo];
   if (!session) return s;
+  // A PDF, an image… cannot be shown by the code editor: Chromium's own viewers can.
+  if (opensInBrowser(filePath)) return openFileInBrowser(s, repo, filePath);
   const existing = session.tabs.find((t) => t.kind === 'editor' && t.path === filePath);
   if (existing) return withSession(s, repo, (x) => ({ ...x, activeTab: existing.id }));
   const tab: Tab = { id: s.nextId, kind: 'editor', title: basename(filePath), path: filePath };
@@ -182,8 +184,40 @@ export function setBrowserId(s: WorkspaceState, repo: string, id: number, browse
  * to the front and told to go there), or a new one. Only web addresses.
  */
 export function openBrowserUrl(s: WorkspaceState, repo: string, url: string): WorkspaceState {
+  if (!/^https?:\/\/[^\s]+$/i.test(url)) return s;
+  return openBrowserAt(s, repo, url);
+}
+
+/** Files the code editor cannot show (it opens UTF-8 text only) but a browser can. */
+const BROWSER_EXTENSIONS = new Set([
+  'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'mp4', 'webm',
+]);
+
+export const opensInBrowser = (path: string): boolean => {
+  const name = basename(path);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && BROWSER_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+};
+
+/**
+ * `file://` address of a file of the tree (an absolute path the user clicked, never
+ * text from a page or a chat), or null when the path is not a plain absolute path.
+ */
+export function fileUrl(path: string): string | null {
+  // eslint-disable-next-line no-control-regex
+  if (!path.startsWith('/') || path.length > 3000 || /[\u0000-\u001f]/.test(path)) return null;
+  return 'file://' + path.split('/').map(encodeURIComponent).join('/');
+}
+
+/** Shows a file of the tree in the repo's last Browser tab (or a new one). */
+export function openFileInBrowser(s: WorkspaceState, repo: string, path: string): WorkspaceState {
+  const url = fileUrl(path);
+  return url ? openBrowserAt(s, repo, url) : s;
+}
+
+function openBrowserAt(s: WorkspaceState, repo: string, url: string): WorkspaceState {
   const session = s.sessions[repo];
-  if (!session || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) return s;
+  if (!session || url.length > 4096) return s;
   const last = [...session.tabs].reverse().find((t) => t.kind === 'browser');
   if (last) {
     return withSession(s, repo, (x) => ({
