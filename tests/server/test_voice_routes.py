@@ -35,10 +35,14 @@ class Fake:
 
     def __init__(self, result=None, error=None, gate=None):
         self.calls: list[tuple[bytes, str]] = []
+        self.languages: list = []
+        self.vad: list = []
         self.result, self.error, self.gate = result or Result(), error, gate
 
-    def transcribe(self, audio, *, format="wav", language=None):
+    def transcribe(self, audio, *, format="wav", language=None, vad_filter=False):
         self.calls.append((audio, format))
+        self.languages.append(language)
+        self.vad.append(vad_filter)
         if self.gate is not None:
             self.gate.wait(10)
         if self.error is not None:
@@ -120,7 +124,7 @@ def test_the_gate_is_checked_before_the_sound_is_read(api):
 def test_status_says_what_is_available(api):
     app, c, h = api(Fake())
     res = c.get("/v1/voice/status", headers=h).json()
-    assert res["available"] is True and res["model"] == "base"
+    assert res["available"] is True and res["model"] == "small"
     assert res["max_bytes"] == vr.MAX_BYTES
 
 
@@ -184,6 +188,19 @@ def test_a_missing_dependency_is_said_plainly(api, monkeypatch):
 
 
 # -- the text --------------------------------------------------------------
+
+
+def test_the_language_is_french_unless_told_otherwise(api, monkeypatch):
+    monkeypatch.delenv("OPENULTRON_VOICE_LANGUAGE", raising=False)
+    fake = Fake()
+    app, c, h = api(fake)
+    post(c, h)
+    monkeypatch.setenv("OPENULTRON_VOICE_LANGUAGE", "en")
+    post(c, h)
+    monkeypatch.setenv("OPENULTRON_VOICE_LANGUAGE", "auto")
+    post(c, h)
+    assert fake.languages == ["fr", "en", None]
+    assert fake.vad == [True, True, True]  # silence must not become words
 
 
 def test_the_text_comes_back_trimmed_and_capped(api):
@@ -266,11 +283,11 @@ def _tone(path, seconds=1.2):
 HUB = os.path.expanduser(
     "~/.cache/huggingface/hub"
 )  # the real one, before HOME changes
-MODEL_CACHE = os.path.join(HUB, "models--Systran--faster-whisper-base")
+MODEL_CACHE = os.path.join(HUB, "models--Systran--faster-whisper-small")
 real = pytest.mark.skipif(
     not (vr.available.__wrapped__() if hasattr(vr.available, "__wrapped__") else True)
     or not os.path.isdir(MODEL_CACHE),
-    reason="needs faster-whisper and its cached base model",
+    reason="needs faster-whisper and its cached small model",
 )
 
 
@@ -307,3 +324,24 @@ def test_the_real_model_decodes_what_the_browser_sends(api, tmp_path, monkeypatc
     body = res.json()
     assert isinstance(body["text"], str)  # a tone says nothing, but it was decoded
     assert 1.0 <= body["duration_seconds"] <= 1.5
+
+
+@real
+def test_silence_stays_empty_with_the_real_model(api, tmp_path, monkeypatch):
+    """Whisper invents "Sous-titres ... Amara.org" on silence unless filtered."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("HF_HUB_CACHE", HUB)
+    monkeypatch.delenv("OPENULTRON_VOICE_LANGUAGE", raising=False)
+    monkeypatch.delenv("OPENULTRON_VOICE_MODEL", raising=False)
+    monkeypatch.delenv("OPENULTRON_PHONE_VOICE_MODEL", raising=False)
+    monkeypatch.setattr(vr, "available", lambda: True)
+    quiet = tmp_path / "silence.wav"
+    with wave.open(str(quiet), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000 * 3)
+    app, c, h = api()
+    res = post(c, h, body=quiet.read_bytes(), kind="audio/wav")
+    assert res.status_code == 200, res.text
+    assert res.json()["text"] == ""

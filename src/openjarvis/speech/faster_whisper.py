@@ -101,8 +101,13 @@ class FasterWhisperBackend(SpeechBackend):
         *,
         format: str = "wav",
         language: Optional[str] = None,
+        vad_filter: bool = False,
     ) -> TranscriptionResult:
-        """Transcribe audio bytes using Faster-Whisper."""
+        """Transcribe audio bytes using Faster-Whisper.
+
+        ``vad_filter`` drops the stretches without speech before decoding:
+        otherwise Whisper invents text on silence ("Sous-titres ... Amara.org").
+        """
         try:
             model = self._ensure_model()
 
@@ -119,6 +124,8 @@ class FasterWhisperBackend(SpeechBackend):
                 kwargs = {}
                 if language:
                     kwargs["language"] = language
+                if vad_filter:
+                    kwargs["vad_filter"] = True
 
                 segments_iter, info = model.transcribe(tmp.name, **kwargs)
                 segments_list = list(segments_iter)

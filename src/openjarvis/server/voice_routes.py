@@ -45,8 +45,19 @@ def model_size() -> str:
     return (
         os.environ.get("OPENULTRON_VOICE_MODEL")
         or os.environ.get("OPENULTRON_PHONE_VOICE_MODEL")
-        or "base"
+        or "small"
     )
+
+
+def language() -> str | None:
+    """Spoken language given to the model (French by default).
+
+    Auto-detection is unreliable on a short clip (a 4-word sentence came back
+    in Greek). ``OPENULTRON_VOICE_LANGUAGE`` changes it ("en"...); "auto" gives
+    detection back to the model.
+    """
+    value = (os.environ.get("OPENULTRON_VOICE_LANGUAGE") or "fr").strip().lower()
+    return None if value in ("", "auto") else value
 
 
 def available() -> bool:
@@ -114,7 +125,9 @@ def create_voice_router() -> APIRouter:
 
         def work() -> Any:
             try:
-                return _backend(request.app).transcribe(audio, format=suffix)
+                return _backend(request.app).transcribe(
+                    audio, format=suffix, language=language(), vad_filter=True
+                )
             finally:
                 lock.release()
 
