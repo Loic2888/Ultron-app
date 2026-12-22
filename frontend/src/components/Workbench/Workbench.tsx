@@ -5,6 +5,7 @@ import { useClaude } from './claudeStore';
 import { SplitterOrnament } from '../futuristic/SplitterOrnament';
 import { closeBrowser } from '../../lib/browserApi';
 import { closeShell } from '../../lib/terminalApi';
+import { TabErrorBoundary } from './TabErrorBoundary';
 import { TerminalView } from './TerminalView';
 import { useSplit } from './useSplit';
 import { type Tab, openEditorPaths, tabLabel } from './workspaceModel';
@@ -203,6 +204,13 @@ export function Workbench() {
               </button>
             </TabStrip>
             <div className="metal-well flex-1 min-h-0">
+              <TabErrorBoundary
+                key={`${activeRepo ?? ''}:${activeTab?.id ?? ''}`}
+                title={activeTab?.title ?? 'Workspace'}
+                onClose={() => {
+                  if (activeRepo && activeTab) state.closeTab(activeRepo, activeTab.id);
+                }}
+              >
               {activeRepo && activeTab?.kind === 'artifacts' ? (
                 <Suspense fallback={<Placeholder title="Artifacts" text="Loading…" />}>
                   <ArtifactsPanel
@@ -260,6 +268,7 @@ export function Workbench() {
               ) : (
                 <Placeholder title="Workspace" text="Open a repository from the top of the left column." />
               )}
+              </TabErrorBoundary>
             </div>
           </section>
 
