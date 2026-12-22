@@ -317,7 +317,7 @@ class TestConfig:
             "OPENULTRON_PHONE_BOT_TOKEN": "t",
             "OPENULTRON_PHONE_OWNER_ID": "77",
         }
-        assert pb.PhoneConfig.from_env(base).model == "claude-sonnet-5-5"
+        assert pb.PhoneConfig.from_env(base).model == "claude-sonnet-5-6"
         assert (
             pb.PhoneConfig.from_env(
                 {**base, "OPENULTRON_PHONE_MODEL": " sonnet "}
@@ -811,9 +811,9 @@ class TestOwnerTasks:
             bridge, fake = make()
             await bridge.handle_update(ultron("hi"))
             await settle(bridge, fake, lambda: "echo: hi" in fake.sent())
-            assert bridge.session.model == "claude-sonnet-5-5"
+            assert bridge.session.model == "claude-sonnet-5-6"
             await bridge.handle_update(msg("/status"))
-            assert "Model: claude-sonnet-5-5." in fake.sent()[-1]
+            assert "Model: claude-sonnet-5-6." in fake.sent()[-1]
             await finish(bridge)
 
         asyncio.run(go())
