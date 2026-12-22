@@ -343,6 +343,8 @@ describe('what the composer bar shows', () => {
   it('writes model names and durations for humans', () => {
     expect(prettyModel('claude-opus-5-5')).toBe('Opus 5.5');
     expect(prettyModel('claude-haiku-5-5')).toBe('Haiku 5.5');
+    expect(prettyModel('claude-opus-5-6')).toBe('Opus 5.6');
+    expect(prettyModel('claude-sonnet-5-6')).toBe('Sonnet 5.6');
     expect(prettyModel('claude-sonnet-4-20250514')).toBe('Sonnet 4');
     expect(prettyModel('weird-model')).toBe('weird-model');
     expect(prettyModel(null)).toBe('');
