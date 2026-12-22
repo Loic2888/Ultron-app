@@ -231,6 +231,9 @@ class CdpPage:
         )
         self._session = attached["sessionId"]
         await self._page("Page.enable")
+        # Nothing is saved on this machine behind the user's back: a file the browser
+        # cannot show (a .docx, a .zip) would otherwise land in ~/Downloads unseen.
+        await self._send("Browser.setDownloadBehavior", {"behavior": "deny"})
         await self._page("Page.bringToFront")
 
     async def _start_view(self) -> None:
@@ -623,6 +626,9 @@ class CdpPage:
 
     async def navigate(self, url: str) -> None:
         result = await self._page("Page.navigate", {"url": normalize_url(url)})
+        if result.get("isDownload"):
+            # ERR_ABORTED alone can also mean "replaced by another navigation".
+            raise BrowserError("The browser cannot show this kind of file.")
         if result.get("errorText"):
             self.dialog = ""
             await self._changed()

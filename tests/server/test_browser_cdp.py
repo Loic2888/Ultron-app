@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -45,12 +46,16 @@ INDEX = """<!doctype html><meta charset="utf-8"><title>Essai</title>
 TWO = '<!doctype html><meta charset="utf-8"><title>Deux</title><h1>Deux</h1>'
 
 
+ZIP_NAME = "jarvis-no-download-test.zip"
+
+
 @pytest.fixture()
 def site(tmp_path):
     root = tmp_path / "site"
     root.mkdir()
     (root / "index.html").write_text(INDEX, encoding="utf-8")
     (root / "two.html").write_text(TWO, encoding="utf-8")
+    (root / ZIP_NAME).write_bytes(b"PK\x05\x06" + b"\x00" * 18)  # an empty zip
     handler = functools.partial(
         http.server.SimpleHTTPRequestHandler, directory=str(root)
     )
@@ -335,6 +340,24 @@ async def test_navigation_back_forward_reload(page, base, browser):
     await page.history("reload")
     with pytest.raises(browser_host.BrowserError):
         await page.history("explode")
+
+
+@real_chromium
+@drive
+async def test_a_file_the_browser_cannot_show_is_refused_and_not_saved(
+    page, base, browser
+):
+    """A .zip / .docx used to be saved in ~/Downloads without a word."""
+    await load(page, base)
+    saved = Path.home() / "Downloads" / ZIP_NAME
+    saved.unlink(missing_ok=True)
+    with pytest.raises(browser_host.BrowserError, match="cannot show"):
+        await page.navigate(f"{base}/{ZIP_NAME}")
+    await asyncio.sleep(1.5)  # a download would have finished by now
+    assert not saved.exists()
+    # the page that was shown is still there and still works
+    await load(page, base, "two.html")
+    await until(lambda: _title(page, "Deux"))
 
 
 @real_chromium
