@@ -6,6 +6,7 @@ import {
   addBrowserTab,
   clearBrowserUrl,
   openBrowserUrl,
+  openFileInBrowser,
   addClaudeTab,
   addRepo,
   addTerminal,
@@ -70,6 +71,8 @@ interface WorkspaceStore extends WorkspaceState {
   addBrowserTab: (repo: string) => void;
   /** Opens a web address in the repo's last Browser tab (or a new one). */
   openBrowserUrl: (repo: string, url: string) => void;
+  /** Shows a file of the tree in the Browser tab (PDF, image…). */
+  openFileInBrowser: (repo: string, path: string) => void;
   /** A Browser tab took the address it was asked to open. */
   clearBrowserUrl: (repo: string, id: number) => void;
   /** Remembers the server browser of a browser tab (kept across a page reload). */
@@ -136,6 +139,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => {
     addClaudeTab: (repo) => apply((m) => addClaudeTab(m, repo)),
     addBrowserTab: (repo) => apply((m) => addBrowserTab(m, repo)),
     openBrowserUrl: (repo, url) => apply((m) => openBrowserUrl(m, repo, url)),
+    openFileInBrowser: (repo, path) => apply((m) => openFileInBrowser(m, repo, path)),
     clearBrowserUrl: (repo, id) => apply((m) => clearBrowserUrl(m, repo, id)),
     setBrowserId: (repo, id, browser) => apply((m) => setBrowserId(m, repo, id, browser)),
     setBrowserChat: (repo, id, chat) => apply((m) => setBrowserChat(m, repo, id, chat)),

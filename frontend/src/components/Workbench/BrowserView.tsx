@@ -342,6 +342,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
   useEffect(() => {
     const id = idRef.current;
     if (!openUrl || phase !== 'running' || !id) return;
+    setNote(''); // the last refusal (a file it cannot show) is not about this address
     store().clearBrowserUrl(repo, tabId);
     navigateBrowser(id, { url: openUrl }).catch((err) =>
       setNote(err instanceof Error ? err.message : 'Could not open that address.'),
@@ -562,7 +563,7 @@ export default function BrowserView({ repo, tabId }: { repo: string; tabId: numb
                 <button type="button" className="metal-btn text-xs" onClick={() => navigate('/settings')}>
                   Open Settings
                 </button>
-                {openUrl && (
+                {openUrl && /^https?:\/\//i.test(openUrl) && (
                   <button
                     type="button"
                     className="metal-btn text-xs"

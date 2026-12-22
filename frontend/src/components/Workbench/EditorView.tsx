@@ -76,6 +76,8 @@ export default function EditorView({
       <Notice
         text={buffer.error ?? 'Could not open the file.'}
         action={{ label: 'Try again', run: () => void loadBuffer(path) }}
+        // The editor shows UTF-8 text only; Chromium may still know how to show the file.
+        secondary={{ label: 'Open in the Browser tab', run: () => useWorkspace.getState().openFileInBrowser(repoPath, path) }}
         error
       />
     );
@@ -154,10 +156,12 @@ export default function EditorView({
 function Notice({
   text,
   action,
+  secondary,
   error,
 }: {
   text: string;
   action?: { label: string; run: () => void };
+  secondary?: { label: string; run: () => void };
   error?: boolean;
 }) {
   return (
@@ -167,11 +171,18 @@ function Notice({
       role={error ? 'alert' : 'status'}
     >
       <span>{text}</span>
-      {action && (
-        <button type="button" className="metal-btn text-xs" onClick={action.run}>
-          {action.label}
-        </button>
-      )}
+      <div className="flex gap-2">
+        {action && (
+          <button type="button" className="metal-btn text-xs" onClick={action.run}>
+            {action.label}
+          </button>
+        )}
+        {secondary && (
+          <button type="button" className="metal-btn text-xs" onClick={secondary.run}>
+            {secondary.label}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
