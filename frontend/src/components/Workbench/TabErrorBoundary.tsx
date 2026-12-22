@@ -6,6 +6,8 @@ interface Props {
   children: ReactNode;
   /** Shown in the message: which tab failed. */
   title: string;
+  /** Changes with the shown tab: a new tab clears the error, without remounting the children. */
+  resetKey: string;
   /** Closes the tab that failed ("back": the rest of the app stays usable). */
   onClose: () => void;
 }
@@ -17,14 +19,18 @@ interface State {
 /**
  * Keeps a crash inside one tab (an editor, a chat, a page…) from taking the whole
  * screen down: the tab strip and the file tree stay usable, and the broken tab
- * can be closed. Put it under a `key` that changes with the tab so that opening
- * another tab shows it again.
+ * can be closed. `resetKey` clears the error when another tab is shown (no `key`:
+ * the children keep their own state when the user switches tabs).
  */
 export class TabErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
 
   static getDerivedStateFromError(error: Error): State {
     return { error };
+  }
+
+  componentDidUpdate(prev: Props) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -52,7 +58,7 @@ export class TabErrorBoundary extends Component<Props, State> {
           <p className="text-xs mb-4 break-words" style={{ color: 'var(--color-text-secondary)' }}>
             {error.message || 'An unexpected error occurred.'}
           </p>
-          <div className="flex items-center justify-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={this.props.onClose}
@@ -68,6 +74,14 @@ export class TabErrorBoundary extends Component<Props, State> {
             >
               <RotateCcw size={14} />
               Try again
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              title="Needed when a part of the app could not be downloaded"
+              className="metal-btn inline-flex items-center gap-2 px-4 py-2 text-sm font-medium cursor-pointer"
+            >
+              Reload the page
             </button>
           </div>
         </div>

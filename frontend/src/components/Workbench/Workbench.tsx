@@ -205,10 +205,11 @@ export function Workbench() {
             </TabStrip>
             <div className="metal-well flex-1 min-h-0">
               <TabErrorBoundary
-                key={`${activeRepo ?? ''}:${activeTab?.id ?? ''}`}
+                resetKey={`${activeRepo ?? ''}:${activeTab?.id ?? ''}`}
                 title={activeTab?.title ?? 'Workspace'}
+                // Same path as the tab's cross: it also stops the chat or the browser the tab owns.
                 onClose={() => {
-                  if (activeRepo && activeTab) state.closeTab(activeRepo, activeTab.id);
+                  if (activeTab) closeEditorTab(activeTab.id);
                 }}
               >
               {activeRepo && activeTab?.kind === 'artifacts' ? (
