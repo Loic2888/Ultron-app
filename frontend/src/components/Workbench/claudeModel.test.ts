@@ -487,3 +487,28 @@ describe('the recommended option', () => {
     expect(answerOf(qs[0], { picked: ['Blue (Recommended)'], otherOn: false, other: '' })).toBe('Blue (Recommended)');
   });
 });
+
+describe('live sub-agent actions', () => {
+  const launch = ev({
+    type: 'assistant',
+    message: { id: 'bg', content: [{ type: 'tool_use', id: 't9', name: 'Agent', input: { run_in_background: true } }] },
+  });
+  const launched = ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: 'launched' }] } });
+  const task = (subtype: string, extra: Record<string, unknown> = {}) =>
+    ev({ type: 'system', subtype, tool_use_id: 't9', ...extra });
+  const state = (m: ChatModel) => agentRuns(m).map((r) => [r.status, r.action]);
+
+  it('keeps a background agent running, with what it does, until its notification', () => {
+    let m = run([launch, task('task_started', { description: 'the mission' }), launched]);
+    expect(state(m)).toEqual([['running', '']]);
+    m = run([task('task_progress', { description: 'Reading a.txt' })], m);
+    expect(state(m)).toEqual([['running', 'Reading a.txt']]);
+    m = run([task('task_notification', { status: 'completed' })], m);
+    expect(state(m)).toEqual([['done', '']]);
+  });
+
+  it('marks a working agent as stopped when the process exits', () => {
+    const m = run([launch, task('task_started'), ev({ type: 'jarvis', kind: 'process_exit', code: 0 })]);
+    expect(state(m)).toEqual([['error', '']]);
+  });
+});

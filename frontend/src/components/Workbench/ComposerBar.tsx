@@ -147,14 +147,21 @@ const Heading = ({ children }: { children: ReactNode }) => (
 
 const AGENT_COLORS = { running: '#22c55e', done: '#6b7280', error: '#ef4444' } as const;
 
-/** Diagram: this window in the centre, one node per sub-agent call around it. */
-function AgentDiagram({ runs, busy }: { runs: AgentRun[]; busy: boolean }) {
+/** Diagram: this window, one node per sub-agent call, and under a working one what it is doing. */
+export function AgentDiagram({ runs, busy }: { runs: AgentRun[]; busy: boolean }) {
   const shown = runs.slice(-8);
-  const rowH = 34;
-  const h = Math.max(70, shown.length * rowH + 12);
-  const midY = h / 2;
+  const gap = 8;
+  let next = 6;
+  const nodes = shown.map((r) => {
+    const top = next;
+    next += (r.status === 'running' ? 60 : 26) + gap;
+    return { r, top };
+  });
+  const h = Math.max(70, next - gap + 6);
+  // The window box stays at the top: the list can be taller than the menu.
+  const midY = 35;
   return (
-    <svg width={300} height={h} role="img" aria-label="Sub-agents diagram" className="mx-1 my-1">
+    <svg width={300} height={h} className="mx-1 my-1 shrink-0" role="img" aria-label="Sub-agents diagram">
       <rect x={4} y={midY - 18} width={78} height={36} rx={6} fill="#0a0c0e" stroke={busy ? '#22c55e' : '#6b7280'} strokeWidth={1.5} />
       <text x={43} y={midY + 4} textAnchor="middle" fontSize={11} fill="#d4d4d4">
         This window
@@ -164,13 +171,14 @@ function AgentDiagram({ runs, busy }: { runs: AgentRun[]; busy: boolean }) {
           no sub-agent yet
         </text>
       )}
-      {shown.map((r, i) => {
-        const y = 6 + i * rowH + rowH / 2;
+      {nodes.map(({ r, top }) => {
+        const y = top + 13;
         const color = AGENT_COLORS[r.status];
+        const action = r.action || 'Starting…';
         return (
           <g key={r.id}>
             <path d={`M82 ${midY} C 110 ${midY}, 100 ${y}, 128 ${y}`} fill="none" stroke={color} strokeWidth={1.5} />
-            <rect x={128} y={y - 13} width={168} height={26} rx={5} fill="#0a0c0e" stroke={color} strokeWidth={1.5} />
+            <rect x={128} y={top} width={168} height={26} rx={5} fill="#0a0c0e" stroke={color} strokeWidth={1.5} />
             <circle cx={138} cy={y} r={3.5} fill={color}>
               {r.status === 'running' && <animate attributeName="opacity" values="1;0.3;1" dur="1.2s" repeatCount="indefinite" />}
             </circle>
@@ -180,6 +188,16 @@ function AgentDiagram({ runs, busy }: { runs: AgentRun[]; busy: boolean }) {
             <text x={148} y={y + 9} fontSize={8.5} fill="#8a8a8a">
               {(r.description || r.status).slice(0, 30)}
             </text>
+            {r.status === 'running' && (
+              <>
+                <path d={`M212 ${top + 26} V ${top + 35} m -3.5 -4 l 3.5 4 l 3.5 -4`} fill="none" stroke={color} strokeWidth={1.5} />
+                <rect x={128} y={top + 36} width={168} height={24} rx={5} fill="#052e16" stroke={color} strokeWidth={1} />
+                <text x={136} y={top + 51} fontSize={9.5} fill="#e5e5e5">
+                  <title>{action}</title>
+                  {action.length > 31 ? `${action.slice(0, 30)}…` : action}
+                </text>
+              </>
+            )}
           </g>
         );
       })}

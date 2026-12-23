@@ -35,6 +35,8 @@ export interface ChatModel {
   /** Slash commands and sub-agent types announced by Claude Code at start. */
   commands: string[];
   agentTypes: string[];
+  /** What `claude` last reported about each sub-agent, by the id of the call that started it. */
+  agentTasks: Record<string, { running: boolean; failed: boolean; action: string }>;
   /** Next prompt predicted by Claude Code after a turn (shown greyed in the composer). */
   suggestion: string;
   /** Last event number applied: where to resume the stream after a drop. */
@@ -55,6 +57,7 @@ export const emptyChat = (): ChatModel => ({
   model: null,
   commands: [],
   agentTypes: [],
+  agentTasks: {},
   suggestion: '',
   lastSeq: -1,
   streamed: {},
@@ -214,6 +217,27 @@ function fileNames(raw: unknown): { name: string; size: number }[] | undefined {
   return files.length ? files : undefined;
 }
 
+/** `task_started` / `task_progress` / `task_notification`: live state of one sub-agent. */
+function onTask(m: ChatModel, event: ServerEvent): ChatModel {
+  const id = str(event.tool_use_id);
+  const sub = str(event.subtype);
+  if (!id) return m;
+  const prev = m.agentTasks[id] ?? { running: true, failed: false, action: '' };
+  const next =
+    sub === 'task_notification'
+      ? { running: false, failed: str(event.status) !== 'completed', action: '' }
+      : // In `task_started` the description is the mission; only progress says what is being done.
+        { running: true, failed: false, action: sub === 'task_progress' ? str(event.description) : prev.action };
+  return { ...m, agentTasks: { ...m.agentTasks, [id]: next } };
+}
+
+/** The process is gone: none of its sub-agents is working any more. */
+function stopAgents(tasks: ChatModel['agentTasks']): ChatModel['agentTasks'] {
+  return Object.fromEntries(
+    Object.entries(tasks).map(([id, t]) => [id, t.running ? { running: false, failed: true, action: '' } : t]),
+  );
+}
+
 /** Applies one server event. Unknown events are ignored (but advance `lastSeq`). */
 export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   let m: ChatModel = { ...model, lastSeq: Math.max(model.lastSeq, event.seq) };
@@ -245,6 +269,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
       case 'process_exit': {
         const code = typeof event.code === 'number' ? event.code : null;
         const during = event.during_turn === true;
+        m = { ...m, agentTasks: stopAgents(m.agentTasks) };
         const next = { ...m, busy: false, bgTasks: 0, approvals: [] };
         if (!during && (code === 0 || code === null)) return next;
         const detail = str(event.stderr).trim();
@@ -257,6 +282,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
         };
       }
       case 'idle_stopped': {
+        m = { ...m, agentTasks: stopAgents(m.agentTasks) };
         // Stopped for inactivity. Only worth a line when work was cut short;
         // otherwise the next message quietly resumes the conversation.
         const cut = Array.isArray(event.interrupted) ? event.interrupted.map((x) => str(x)).filter(Boolean) : [];
@@ -281,7 +307,7 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
           ],
         };
       case 'closed':
-        return { ...m, busy: false, bgTasks: 0, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
+        return { ...m, agentTasks: stopAgents(m.agentTasks), busy: false, bgTasks: 0, approvals: [], items: [...m.items, notice('info', 'This chat was closed.')] };
       default:
         return m;
     }
@@ -292,6 +318,9 @@ export function reduceEvent(model: ChatModel, event: ServerEvent): ChatModel {
   }
 
   if (type === 'system') {
+    if (event.subtype === 'task_started' || event.subtype === 'task_progress' || event.subtype === 'task_notification') {
+      return onTask(m, event);
+    }
     if (event.subtype === 'background_tasks_changed') {
       // `ambient` tasks (watchers, transcript-less tasks) are not activity: `claude` asks hosts to leave them out.
       const live = Array.isArray(event.tasks)
@@ -449,6 +478,8 @@ export interface AgentRun {
   type: string;
   description: string;
   status: 'running' | 'done' | 'error';
+  /** What it is doing right now; empty when not running or not reported yet. */
+  action: string;
 }
 
 /** Every sub-agent call of the conversation, oldest first (for the agents diagram). */
@@ -459,11 +490,15 @@ export function agentRuns(m: ChatModel): AgentRun[] {
     for (const b of it.blocks) {
       if (b.kind !== 'tool' || (b.name !== 'Task' && b.name !== 'Agent')) continue;
       const input = isObj(b.input) ? b.input : {};
+      // A background agent has its tool result at once: `claude`'s task events are what tell.
+      const task = m.agentTasks[b.id];
+      const fromResult = !b.result ? (m.busy ? 'running' : 'done') : b.result.isError ? 'error' : 'done';
       runs.push({
         id: b.id,
         type: str(input.subagent_type) || 'general-purpose',
         description: str(input.description) || str(input.prompt).slice(0, 80),
-        status: !b.result ? (m.busy ? 'running' : 'done') : b.result.isError ? 'error' : 'done',
+        status: !task ? fromResult : task.running ? 'running' : task.failed ? 'error' : 'done',
+        action: task?.running ? task.action : '',
       });
     }
   }
